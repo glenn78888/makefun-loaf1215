@@ -3,8 +3,8 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 
 // ============================================================================
-// Loaf Achieved: A Flour-Dusted Robot's First Sourdough
-// Deterministic 3D SDF Raymarcher + Volumetric Flour & Warm Film Post-Process
+// Loaf Achieved: A Flour-Dusted Robot's First Sourdough (v2)
+// Deterministic 3D SDF Raymarcher + Warm Animated-Feature Kitchen & Flour FX
 // Zero external dependencies; Node 22 built-ins only.
 // ============================================================================
 
@@ -194,46 +194,52 @@ const MAT_BOWL = 13;
 const MAT_WOOD_PROP = 14;
 const MAT_CHEF_HAT = 15;
 const MAT_WALL = 16;
+const MAT_COPPER = 17;
+const MAT_HERB = 18;
+const MAT_APRON_STRAP = 19;
 
 // --- Scene Constants & Transforms ---
-// Robot stands at x = -0.10, y = 0, z = 0.15
-const ROB_X = -0.10;
-const ROB_Z = 0.15;
+const ROB_X = -0.06;
+const ROB_Z = 0.16;
 
-// Head tilt (slight proud tilt to viewer's left + slight upward tilt)
+// Head position & proud joyful tilt
 const HEAD_CX = ROB_X;
-const HEAD_CY = 1.46;
+const HEAD_CY = 1.47;
 const HEAD_CZ = ROB_Z + 0.03;
-const HEAD_ROLL = 0.085; // radians
+const HEAD_ROLL = 0.08;
 const HEAD_COS_R = Math.cos(HEAD_ROLL);
 const HEAD_SIN_R = Math.sin(HEAD_ROLL);
-const HEAD_PITCH = -0.09; // looking slightly up toward viewer/loaf
+const HEAD_PITCH = -0.075;
 const HEAD_COS_P = Math.cos(HEAD_PITCH);
 const HEAD_SIN_P = Math.sin(HEAD_PITCH);
 
-// Tilted wooden board + lopsided loaf
-const BOARD_CX = 0.04;
+// Tilted wooden board + hilariously lopsided loaf
+const BOARD_CX = 0.06;
 const BOARD_CY = 2.13;
-const BOARD_CZ = 0.18;
-const BOARD_TILT = -0.205; // tilts down to the right (~11.7 deg)
+const BOARD_CZ = 0.19;
+const BOARD_TILT = -0.195; // tilts down toward right (~11.2 deg)
 const BOARD_COS = Math.cos(BOARD_TILT);
 const BOARD_SIN = Math.sin(BOARD_TILT);
 
-// Helper to transform world -> head local
+// Flour bag position on left counter
+const BAG_X = -1.16;
+const BAG_Y = 0.21;
+const BAG_Z = 0.25;
+const BAG_ANG = -0.32;
+const BAG_COS = Math.cos(BAG_ANG);
+const BAG_SIN = Math.sin(BAG_ANG);
+
 function toHeadLocal(x: number, y: number, z: number): [number, number, number] {
   const dx = x - HEAD_CX;
   const dy = y - HEAD_CY;
   const dz = z - HEAD_CZ;
-  // Un-roll (Z axis)
   const rx = dx * HEAD_COS_R + dy * HEAD_SIN_R;
   const ry = -dx * HEAD_SIN_R + dy * HEAD_COS_R;
-  // Un-pitch (X axis)
   const py = ry * HEAD_COS_P - dz * HEAD_SIN_P;
   const pz = ry * HEAD_SIN_P + dz * HEAD_COS_P;
   return [rx, py, pz];
 }
 
-// Helper to transform world -> board local
 function toBoardLocal(x: number, y: number, z: number): [number, number, number] {
   const dx = x - BOARD_CX;
   const dy = y - BOARD_CY;
@@ -243,14 +249,12 @@ function toBoardLocal(x: number, y: number, z: number): [number, number, number]
   return [bx, by, dz];
 }
 
-// Shared hit result (mutated in-place to avoid GC pressure inside raymarch loop)
 interface HitInfo {
   d: number;
   mat: number;
 }
 const tmpHit: HitInfo = { d: 1e9, mat: 0 };
 
-// --- Bounding Spheres for Fast Ray Pruning ---
 function raySphereHit(
   ox: number,
   oy: number,
@@ -272,6 +276,20 @@ function raySphereHit(
   return b * b - c >= 0;
 }
 
+// Smooth flour mound height on counter (seamless zero-cliff transition to y=0!)
+function flourMoundHeight(x: number, z: number): number {
+  const dBag = Math.hypot((x + 0.78) * 0.92, (z - 0.42) * 1.12);
+  const dMouth = Math.hypot((x + 0.72) * 1.45, (z - 0.34) * 1.55);
+  const dFront = Math.hypot((x + 0.32) * 1.15, (z - 0.64) * 1.35);
+  const base =
+    0.135 * Math.exp(-dBag * dBag * 3.8) +
+    0.095 * Math.exp(-dMouth * dMouth * 6.5) +
+    0.048 * Math.exp(-dFront * dFront * 4.8);
+  if (base < 0.001) return 0;
+  const n = (fbm2(x * 4.2, z * 4.2) - 0.42) * 0.04;
+  return Math.max(0, base + n * smoothstep(0.005, 0.05, base));
+}
+
 // --- SDF: Robot ---
 function evalRobot(x: number, y: number, z: number, out: HitInfo): void {
   let d = out.d;
@@ -280,151 +298,113 @@ function evalRobot(x: number, y: number, z: number, out: HitInfo): void {
   const rx = x - ROB_X;
   const rz = z - ROB_Z;
 
-  // Quick coarse skip for robot
-  if (Math.hypot(rx, y - 1.15, rz) - 1.38 > d) return;
+  if (Math.hypot(rx, y - 1.15, rz) - 1.36 > d) return;
 
-  // 1. Feet & Legs (sturdy proud heroic stance)
-  // Left foot slightly forward, right foot planted wide
+  // 1. Sturdy Heroic Feet & Segmented Brass Legs
   const lx = rx + 0.23;
-  const lz = rz - 0.06;
-  const dFootL = smax(
-    sdEllipsoid(lx, y - 0.07, lz - 0.05, 0.145, 0.10, 0.21),
-    -y,
-    0.02,
-  );
-  const rfx = rx - 0.24;
+  const lz = rz - 0.05;
+  const dFootL = smax(sdEllipsoid(lx, y - 0.075, lz - 0.05, 0.145, 0.105, 0.21), -y, 0.02);
+  const rfx = rx - 0.23;
   const rfz = rz + 0.02;
-  const dFootR = smax(
-    sdEllipsoid(rfx, y - 0.07, rfz - 0.05, 0.145, 0.10, 0.21),
-    -y,
-    0.02,
-  );
+  const dFootR = smax(sdEllipsoid(rfx, y - 0.075, rfz - 0.05, 0.145, 0.105, 0.21), -y, 0.02);
   const dFeet = Math.min(dFootL, dFootR);
   if (dFeet < d) {
     d = dFeet;
     mat = MAT_ROBOT_TEAL;
   }
 
-  // Foot rubber soles
-  const dSoleL = smax(sdEllipsoid(lx, y - 0.02, lz - 0.05, 0.15, 0.04, 0.215), -y, 0.01);
-  const dSoleR = smax(sdEllipsoid(rfx, y - 0.02, rfz - 0.05, 0.15, 0.04, 0.215), -y, 0.01);
+  const dSoleL = smax(sdEllipsoid(lx, y - 0.022, lz - 0.05, 0.15, 0.038, 0.215), -y, 0.01);
+  const dSoleR = smax(sdEllipsoid(rfx, y - 0.022, rfz - 0.05, 0.15, 0.038, 0.215), -y, 0.01);
   const dSoles = Math.min(dSoleL, dSoleR);
   if (dSoles < d) {
     d = dSoles;
     mat = MAT_ROBOT_DARK;
   }
 
-  // Legs (brass segmented)
-  const dLegL = sdCapsule(rx, y, rz, -0.22, 0.12, 0.04, -0.18, 0.44, 0.0, 0.068);
-  const dLegR = sdCapsule(rx, y, rz, 0.23, 0.12, -0.02, 0.18, 0.44, 0.0, 0.068);
-  // Subtle accordion rings on legs
-  const legRing = Math.sin(y * 65) * 0.006;
+  const dLegL = sdCapsule(rx, y, rz, -0.22, 0.12, 0.03, -0.18, 0.44, 0.0, 0.068);
+  const dLegR = sdCapsule(rx, y, rz, 0.22, 0.12, -0.02, 0.18, 0.44, 0.0, 0.068);
+  const legRing = Math.sin(y * 68) * 0.006;
   const dLegs = Math.min(dLegL, dLegR) + legRing;
   if (dLegs < d) {
     d = dLegs;
     mat = MAT_ROBOT_BRASS;
   }
 
-  // 2. Plump Vintage Kitchen Torso (chubby rounded toaster/kettle shape)
-  // Chest puffed out slightly forward for proud stance
+  // 2. Plump Retro-Vintage Kitchen Torso (chubby rounded toaster/kettle body)
   const ty = y - 0.72;
-  const torsoWidth = 0.36 - ty * 0.14;
-  const torsoDepth = 0.31 - ty * 0.10;
-  let dTorso = sdRoundBox(rx, ty, rz - 0.02, torsoWidth, 0.28, torsoDepth, 0.13);
-  // Smooth belly swell
-  const dBelly = sdEllipsoid(rx, ty + 0.05, rz - 0.06, 0.43, 0.35, 0.37);
-  dTorso = smin(dTorso, dBelly, 0.12);
+  const torsoW = 0.34 - ty * 0.15;
+  const torsoD = 0.28 - ty * 0.10;
+  let dTorso = sdRoundBox(rx, ty, rz - 0.01, torsoW, 0.27, torsoD, 0.13);
+  const dBelly = sdEllipsoid(rx, ty + 0.05, rz - 0.05, 0.41, 0.34, 0.35);
+  dTorso = smin(dTorso, dBelly, 0.11);
   if (dTorso < d) {
     d = dTorso;
     mat = MAT_ROBOT_TEAL;
   }
 
-  // Cream vintage trim stripe/collar at shoulders
-  const dCollar = sdTorusY(rx, y - 1.08, rz - 0.01, 0.22, 0.042);
+  // Cream collar & brass neck ring
+  const dCollar = sdTorusY(rx, y - 1.07, rz - 0.01, 0.21, 0.04);
   if (dCollar < d) {
     d = dCollar;
     mat = MAT_ROBOT_CREAM;
   }
-
-  // Neck brass cylinder
-  const dNeck = sdCylinderY(rx, y - 1.14, rz - 0.01, 0.12, 0.09);
+  const dNeck = sdCylinderY(rx, y - 1.14, rz - 0.01, 0.115, 0.085);
   if (dNeck < d) {
     d = dNeck;
     mat = MAT_ROBOT_BRASS;
   }
 
-  // 3. Cute Kitchen Apron draped over front of torso
-  // Curved shell slightly outside torso front
-  if (rz > -0.15 && y > 0.30 && y < 1.08) {
-    // Bib (upper chest) + Skirt (lower belly)
-    const apronBib = sdRoundBox(rx, y - 0.85, rz - 0.37, 0.17, 0.15, 0.03, 0.025);
-    const skirtFlare = (0.72 - y) * 0.22;
-    const apronSkirt = sdRoundBox(
-      rx,
-      y - 0.56,
-      rz - (0.37 + Math.max(0, skirtFlare * 0.45)),
-      0.27 + Math.max(0, skirtFlare),
-      0.21,
-      0.04,
-      0.03,
-    );
-    let dApron = smin(apronBib, apronSkirt, 0.05);
-    // Curve the apron gently around the belly cylinder
-    const curveBack = rx * rx * 0.38;
-    const dApronCurved = sdRoundBox(
-      rx,
-      y - 0.68,
-      rz - (0.41 - curveBack),
-      0.29 + Math.max(0, (0.7 - y) * 0.16),
-      0.30,
-      0.022,
-      0.02,
-    );
-    // Cut top corners to make classic apron bib silhouette
-    const cutL = sdRoundBox(rx + 0.29, y - 0.94, rz - 0.30, 0.12, 0.14, 0.25, 0.03);
-    const cutR = sdRoundBox(rx - 0.29, y - 0.94, rz - 0.30, 0.12, 0.14, 0.25, 0.03);
-    dApron = smax(dApronCurved, -Math.min(cutL, cutR), 0.02);
-    // Subtle cloth ruffle at bottom hem
-    dApron += Math.sin(rx * 28.0) * 0.005 * smoothstep(0.55, 0.38, y);
+  // 3. Proper Conforming Kitchen Apron wrapped cleanly OUTSIDE torso!
+  if (y > 0.32 && y < 1.12 && Math.abs(rx) < 0.56) {
+    // Shell hugging the exact outside contour of dTorso (+0.024 offset)
+    const dShell = Math.abs(dTorso - 0.026) - 0.014;
+    // Lower skirt mask (wraps nicely across front & sides)
+    const dSkirtMask = sdRoundBox(rx, y - 0.55, rz - 0.26, 0.37, 0.20, 0.29, 0.03);
+    // Upper bib mask (narrower classic kitchen bib)
+    const dBibMask = sdRoundBox(rx, y - 0.85, rz - 0.28, 0.215, 0.145, 0.26, 0.025);
+    const dApronRegion = smin(dSkirtMask, dBibMask, 0.035);
+    // Subtle organic cloth wave at bottom hem
+    const hemWave = Math.sin(rx * 24.0 + 0.5) * 0.005 * smoothstep(0.55, 0.35, y);
+    let dApron = smax(dShell, dApronRegion, 0.012) + hemWave;
 
-    // Front pocket on apron
-    const dPocket = sdRoundBox(rx, y - 0.54, rz - (0.43 - rx * rx * 0.38), 0.135, 0.085, 0.018, 0.015);
-    dApron = smin(dApron, dPocket, 0.015);
+    // Prominent raised front pocket on the apron
+    const dPocketShell = Math.abs(dTorso - 0.044) - 0.011;
+    const dPocketMask = sdRoundBox(rx, y - 0.54, rz - 0.36, 0.145, 0.088, 0.18, 0.018);
+    const dPocket = smax(dPocketShell, dPocketMask, 0.008);
+    dApron = smin(dApron, dPocket, 0.008);
 
     if (dApron < d) {
       d = dApron;
       mat = MAT_APRON;
     }
 
-    // Apron waist tie strap wrapping around sides
-    const dTie = sdTorusY(rx, y - 0.76, rz - 0.02, 0.435, 0.022);
-    if (dTie < d) {
-      d = dTie;
-      mat = MAT_APRON;
+    // Apron waist tie strap wrapping around torso + neck loop straps
+    const dWaistStrap = smax(Math.abs(dTorso - 0.034) - 0.013, Math.abs(y - 0.745) - 0.020, 0.006);
+    const dNeckStrapL = sdCapsule(rx, y, rz, -0.175, 0.96, 0.29, -0.17, 1.07, 0.11, 0.015);
+    const dNeckStrapR = sdCapsule(rx, y, rz, 0.175, 0.96, 0.29, 0.17, 1.07, 0.11, 0.015);
+    const dStraps = Math.min(dWaistStrap, Math.min(dNeckStrapL, dNeckStrapR));
+    if (dStraps < d) {
+      d = dStraps;
+      mat = MAT_APRON_STRAP;
     }
 
-    // Cute tiny wooden spoon peeking out of apron pocket!
-    const dSpoonHandle = sdCapsule(rx, y, rz, 0.05, 0.56, 0.43, 0.11, 0.72, 0.44, 0.014);
-    const dSpoonHead = sdEllipsoid(rx - 0.115, y - 0.74, rz - 0.44, 0.032, 0.044, 0.014);
-    const dSpoon = smin(dSpoonHandle, dSpoonHead, 0.012);
+    // Cute wooden spoon peeking diagonally out of the apron pocket!
+    const dSpoonH = sdCapsule(rx, y, rz, 0.04, 0.54, 0.43, 0.125, 0.72, 0.41, 0.015);
+    const dSpoonHead = sdEllipsoid(rx - 0.135, y - 0.745, rz - 0.405, 0.036, 0.050, 0.016);
+    const dSpoon = smin(dSpoonH, dSpoonHead, 0.012);
     if (dSpoon < d) {
       d = dSpoon;
       mat = MAT_WOOD_PROP;
     }
   }
 
-  // 4. Arms raised high in triumphant hoist!
-  // Shoulder sockets (brass balls)
-  const dShL = sdSphere(rx + 0.43, y - 0.96, rz, 0.095);
-  const dShR = sdSphere(rx - 0.43, y - 0.96, rz, 0.095);
-  // Left arm: curves out and up to grip left underside of tilted board (higher side!)
-  // Board left grip point in world: approx (-0.52, 2.18, 0.16) => relative to ROB: (-0.42, 2.18, 0.01)
-  const dArmL1 = sdTaperedCapsule(rx, y, rz, -0.44, 0.96, 0.0, -0.74, 1.48, 0.06, 0.068, 0.062);
-  const dArmL2 = sdTaperedCapsule(rx, y, rz, -0.74, 1.48, 0.06, -0.54, 2.14, 0.04, 0.062, 0.058);
-  // Right arm: curves out and up to grip right underside of tilted board (lower side!)
-  // Board right grip point in world: approx (+0.58, 1.97, 0.16) => relative to ROB: (+0.68, 1.97, 0.01)
-  const dArmR1 = sdTaperedCapsule(rx, y, rz, 0.44, 0.96, 0.0, 0.78, 1.42, 0.06, 0.068, 0.062);
-  const dArmR2 = sdTaperedCapsule(rx, y, rz, 0.78, 1.42, 0.06, 0.64, 1.96, 0.04, 0.062, 0.058);
+  // 4. Triumphant Raised Arms & Mitten Hands hoisting the tilted board
+  const dShL = sdSphere(rx + 0.41, y - 0.96, rz, 0.092);
+  const dShR = sdSphere(rx - 0.41, y - 0.96, rz, 0.092);
+  const dArmL1 = sdTaperedCapsule(rx, y, rz, -0.42, 0.96, 0.0, -0.72, 1.48, 0.06, 0.068, 0.062);
+  const dArmL2 = sdTaperedCapsule(rx, y, rz, -0.72, 1.48, 0.06, -0.52, 2.13, 0.04, 0.062, 0.058);
+  const dArmR1 = sdTaperedCapsule(rx, y, rz, 0.42, 0.96, 0.0, 0.76, 1.41, 0.06, 0.068, 0.062);
+  const dArmR2 = sdTaperedCapsule(rx, y, rz, 0.76, 1.41, 0.06, 0.63, 1.96, 0.04, 0.062, 0.058);
 
   const dArmL = smin(dArmL1, dArmL2, 0.08);
   const dArmR = smin(dArmR1, dArmR2, 0.08);
@@ -434,64 +414,71 @@ function evalRobot(x: number, y: number, z: number, out: HitInfo): void {
     mat = MAT_ROBOT_CREAM;
   }
 
-  // Brass elbow joints & shoulder sockets
-  const dElbL = sdSphere(rx + 0.74, y - 1.48, rz - 0.06, 0.075);
-  const dElbR = sdSphere(rx - 0.78, y - 1.42, rz - 0.06, 0.075);
-  const dJoints = Math.min(Math.min(dShL, dShR), Math.min(dElbL, dElbR));
+  const dElbL = sdSphere(rx + 0.72, y - 1.48, rz - 0.06, 0.074);
+  const dElbR = sdSphere(rx - 0.76, y - 1.41, rz - 0.06, 0.074);
+  const dWristL = sdTorusY(rx + 0.54, y - 2.05, rz - 0.04, 0.062, 0.018);
+  const dWristR = sdTorusY(rx - 0.64, y - 1.88, rz - 0.04, 0.062, 0.018);
+  const dJoints = Math.min(
+    Math.min(dShL, dShR),
+    Math.min(Math.min(dElbL, dElbR), Math.min(dWristL, dWristR)),
+  );
   if (dJoints < d) {
     d = dJoints;
     mat = MAT_ROBOT_BRASS;
   }
 
-  // Cute chunky mitten hands gripping the board underside
-  const dHandL = sdEllipsoid(rx + 0.52, y - 2.16, rz - 0.06, 0.105, 0.082, 0.11);
-  const dHandR = sdEllipsoid(rx - 0.62, y - 1.97, rz - 0.06, 0.105, 0.082, 0.11);
+  // Chunky cute mitten hands with thumb gripping board edge
+  const dHandL = smin(
+    sdEllipsoid(rx + 0.51, y - 2.16, rz - 0.06, 0.105, 0.078, 0.11),
+    sdSphere(rx + 0.43, y - 2.19, rz - 0.13, 0.046),
+    0.03,
+  );
+  const dHandR = smin(
+    sdEllipsoid(rx - 0.61, y - 1.97, rz - 0.06, 0.105, 0.078, 0.11),
+    sdSphere(rx - 0.53, y - 2.00, rz - 0.13, 0.046),
+    0.03,
+  );
   const dHands = Math.min(dHandL, dHandR);
   if (dHands < d) {
     d = dHands;
     mat = MAT_ROBOT_TEAL;
   }
 
-  // 5. Charming Retro-TV / Toaster Head (slightly tilted proudly)
+  // 5. Big Charming Retro Head
   const [hx, hy, hz] = toHeadLocal(x, y, z);
 
-  // Main rounded head shell
-  const dHeadShell = sdRoundBox(hx, hy, hz, 0.34, 0.24, 0.24, 0.13);
-  // Subtle cheek puffiness at bottom of head for extra friendliness
-  const dCheeks = sdEllipsoid(hx, hy + 0.07, hz - 0.03, 0.44, 0.26, 0.33);
-  let dHead = smin(dHeadShell, dCheeks, 0.11);
+  const dHeadShell = sdRoundBox(hx, hy, hz, 0.35, 0.245, 0.24, 0.135);
+  const dCheeks = sdEllipsoid(hx, hy + 0.075, hz - 0.03, 0.45, 0.265, 0.335);
+  const dHead = smin(dHeadShell, dCheeks, 0.11);
 
-  // Recessed face cavity on front of head
-  const dRecess = sdRoundBox(hx, hy + 0.005, hz - 0.38, 0.30, 0.19, 0.08, 0.08);
+  const dRecess = sdRoundBox(hx, hy + 0.005, hz - 0.385, 0.31, 0.195, 0.08, 0.08);
   const dHeadCarved = smax(dHead, -dRecess, 0.025);
   if (dHeadCarved < d) {
     d = dHeadCarved;
     mat = MAT_ROBOT_TEAL;
   }
 
-  // Cream retro bezel ring framing the face screen
-  const dBezelOuter = sdRoundBox(hx, hy + 0.005, hz - 0.30, 0.335, 0.225, 0.035, 0.095);
-  const dBezelInner = sdRoundBox(hx, hy + 0.005, hz - 0.31, 0.295, 0.185, 0.09, 0.08);
+  const dBezelOuter = sdRoundBox(hx, hy + 0.005, hz - 0.305, 0.345, 0.23, 0.036, 0.095);
+  const dBezelInner = sdRoundBox(hx, hy + 0.005, hz - 0.315, 0.305, 0.19, 0.09, 0.08);
   const dBezel = smax(dBezelOuter, -dBezelInner, 0.01);
   if (dBezel < d) {
     d = dBezel;
     mat = MAT_ROBOT_CREAM;
   }
 
-  // Glossy dark curved face visor screen
-  const dScreen = sdEllipsoid(hx, hy + 0.005, hz - 0.20, 0.36, 0.245, 0.155);
-  const dScreenMask = sdRoundBox(hx, hy + 0.005, hz - 0.30, 0.305, 0.195, 0.12, 0.08);
+  const dScreen = sdEllipsoid(hx, hy + 0.005, hz - 0.205, 0.37, 0.25, 0.155);
+  const dScreenMask = sdRoundBox(hx, hy + 0.005, hz - 0.305, 0.315, 0.20, 0.12, 0.08);
   const dVisor = Math.max(dScreen, dScreenMask);
   if (dVisor < d) {
     d = dVisor;
     mat = MAT_ROBOT_SCREEN;
   }
 
-  // Retro oven-timer ear knobs on left & right of head
-  const dEarL = sdCylinderX(hx + 0.48, hy, hz, 0.095, 0.045);
-  const dEarR = sdCylinderX(hx - 0.48, hy, hz, 0.095, 0.045);
-  const dEarCapL = sdCylinderX(hx + 0.53, hy, hz, 0.062, 0.022);
-  const dEarCapR = sdCylinderX(hx - 0.53, hy, hz, 0.062, 0.022);
+  // Retro oven-timer ear dials
+  const dEarL = sdCylinderX(hx + 0.49, hy, hz, 0.098, 0.045);
+  const dEarR = sdCylinderX(hx - 0.49, hy, hz, 0.098, 0.045);
+  const dEarCapL = sdCylinderX(hx + 0.54, hy, hz, 0.064, 0.024);
+  const dEarCapR = sdCylinderX(hx - 0.54, hy, hz, 0.064, 0.024);
   const dEars = Math.min(dEarL, dEarR);
   if (dEars < d) {
     d = dEars;
@@ -503,22 +490,21 @@ function evalRobot(x: number, y: number, z: number, out: HitInfo): void {
     mat = MAT_ROBOT_CREAM;
   }
 
-  // Cute tiny jaunty chef toque perched on the left-top of head (clear of the raised board!)
-  // Positioned at local (-0.18, +0.39, -0.02), tilted left so it never collides with board above
-  const cx0 = hx + 0.19;
-  const cy0 = hy - 0.37;
-  const cz0 = hz + 0.01;
-  const ct = 0.32;
+  // Cute jaunty puffed white chef toque perched playfully on upper-left of head (well lit!)
+  const cx0 = hx + 0.25;
+  const cy0 = hy - 0.36;
+  const cz0 = hz - 0.02;
+  const ct = 0.46; // tilts playfully out to the left, catching sunbeam!
   const ccos = Math.cos(ct);
   const csin = Math.sin(ct);
   const chx = cx0 * ccos - cy0 * csin;
   const chy = cx0 * csin + cy0 * ccos;
-  if (Math.hypot(chx, chy - 0.08, cz0) < 0.35) {
-    const dBand = sdCylinderY(chx, chy - 0.02, cz0, 0.125, 0.06);
-    const dPuff1 = sdSphere(chx - 0.06, chy - 0.12, cz0 + 0.03, 0.095);
-    const dPuff2 = sdSphere(chx + 0.07, chy - 0.11, cz0 + 0.02, 0.092);
-    const dPuff3 = sdSphere(chx, chy - 0.15, cz0 - 0.04, 0.10);
-    const dHat = smin(dBand, smin(dPuff1, smin(dPuff2, dPuff3, 0.05), 0.05), 0.04);
+  if (Math.hypot(chx, chy - 0.10, cz0) < 0.38) {
+    const dBand = sdCylinderY(chx, chy - 0.02, cz0, 0.12, 0.065);
+    const dPuff1 = sdSphere(chx - 0.065, chy - 0.13, cz0 + 0.035, 0.098);
+    const dPuff2 = sdSphere(chx + 0.07, chy - 0.125, cz0 + 0.03, 0.096);
+    const dPuff3 = sdSphere(chx, chy - 0.175, cz0 - 0.015, 0.108);
+    const dHat = smin(dBand, smin(dPuff1, smin(dPuff2, dPuff3, 0.055), 0.055), 0.04);
     if (dHat < d) {
       d = dHat;
       mat = MAT_CHEF_HAT;
@@ -529,158 +515,151 @@ function evalRobot(x: number, y: number, z: number, out: HitInfo): void {
   out.mat = mat;
 }
 
-// --- SDF: Wooden Board + Hilariously Lopsided Sourdough Loaf ---
+// --- SDF: Rustic Bread Paddle + Hilariously Lopsided Artisan Sourdough Loaf ---
 function evalLoafAndBoard(x: number, y: number, z: number, out: HitInfo): void {
   let d = out.d;
   let mat = out.mat;
 
-  if (Math.hypot(x - BOARD_CX, y - (BOARD_CY + 0.32), z - BOARD_CZ) - 1.35 > d) return;
+  if (Math.hypot(x - BOARD_CX, y - (BOARD_CY + 0.34), z - BOARD_CZ) - 1.38 > d) return;
 
   const [bx, by, bz] = toBoardLocal(x, y, z);
 
-  // 1. Rustic Wooden Bread Paddle / Board
-  const dBoardMain = sdRoundBox(bx, by, bz, 0.80, 0.038, 0.44, 0.032);
-  // Paddle handle extending to the left
-  const dHandle = sdRoundBox(bx + 1.02, by, bz, 0.25, 0.026, 0.11, 0.022);
-  // Hanging hole in handle
-  const dHole = sdCylinderY(bx + 1.18, by, bz, 0.038, 0.08);
+  // 1. Rustic Wooden Bread Paddle
+  const dBoardMain = sdRoundBox(bx, by, bz, 0.78, 0.04, 0.44, 0.032);
+  const dHandle = sdRoundBox(bx + 1.00, by, bz, 0.25, 0.028, 0.11, 0.022);
+  const dHole = sdCylinderY(bx + 1.16, by, bz, 0.038, 0.09);
   const dBoard = smax(smin(dBoardMain, dHandle, 0.04), -dHole, 0.01);
   if (dBoard < d) {
     d = dBoard;
     mat = MAT_BOARD;
   }
 
-  // 2. Hilariously Lopsided, Sagging Sourdough Loaf!
-  // Sits on top of board (by >= 0.04), leaning and drooping comically to the right (+bx)
-  // Left side: tall proud puffed artisan dome with dramatic flared sourdough ear
-  // Right side: slumped, squished, overhanging belly sliding toward/past right edge of board!
-  const lx = bx - 0.04;
-  const ly = by - 0.05;
+  // 2. Hilariously Lopsided Artisan Sourdough Boule!
+  // Left 2/3: Proud, over-risen, leaning dome with dramatic front-facing diagonal score slash & crispy flared ear!
+  // Right 1/3: Comically collapsed, folded, heavy sagging belly oozing & drooping right over the edge of the board!
+  const lx = bx - 0.02;
+  const ly = by - 0.045;
   const lz = bz;
 
-  // Tall proud left-center dome (tilted slightly right as it leans!)
-  const leanX = lx - ly * 0.28;
-  const dDomeL = sdEllipsoid(leanX + 0.24, ly - 0.34, lz, 0.44, 0.39, 0.38);
+  // Proud tall left-center boule dome (leaning hilariously to the right!)
+  const leanX = lx - ly * 0.26;
+  const dDomeMain = sdEllipsoid(leanX + 0.23, ly - 0.36, lz, 0.47, 0.41, 0.40);
 
-  // Mid slumped waist (deflated pinch on upper right, bulging belly below)
-  const dBellyMid = sdEllipsoid(lx - 0.12, ly - 0.22, lz - 0.02, 0.45, 0.27, 0.39);
+  // Slightly slumped middle transition lobe
+  const dMidSag = sdEllipsoid(lx - 0.16, ly - 0.24, lz - 0.01, 0.42, 0.26, 0.38);
 
-  // Comical heavy drooping right overhang lobe (hanging slightly DOWN past the board edge!)
-  const overhangDrop = smoothstep(0.35, 0.92, lx) * 0.22;
-  const dSagR = sdEllipsoid(lx - 0.56, ly - 0.14 + overhangDrop, lz + 0.02, 0.34, 0.21, 0.32);
+  // Heavy comical drooping overhang belly sliding over the right edge of the wooden board!
+  const dropAmt = smoothstep(0.38, 0.94, lx) * 0.27;
+  const dOverhang = sdEllipsoid(lx - 0.62, ly - 0.16 + dropAmt, lz + 0.01, 0.31, 0.185, 0.30);
 
-  // Combine lobes smoothly
-  let dLoaf = smin(dDomeL, dBellyMid, 0.16);
-  dLoaf = smin(dLoaf, dSagR, 0.14);
+  // Subtle humorous sagging fold/pinch crease between tall left half and drooping right lobe
+  const foldCrease =
+    Math.exp(-Math.pow((lx - 0.28 + ly * 0.35) / 0.085, 2)) *
+    smoothstep(0.05, 0.32, ly) *
+    0.045;
 
-  // Flatten the bottom where it rests on the board (except the drooping tip past bx > 0.76!)
-  const onBoardMask = smoothstep(0.84, 0.68, bx);
-  const flatBottom = -(by - 0.055);
+  let dLoaf = smin(dDomeMain, dMidSag, 0.15);
+  dLoaf = smin(dLoaf, dOverhang, 0.13);
+  dLoaf += foldCrease;
+
+  // Flatten base onto the wooden board (leaving the drooping right overhang free to droop below board!)
+  const onBoardMask = smoothstep(0.84, 0.66, bx);
   if (onBoardMask > 0.01) {
-    dLoaf = smax(dLoaf, flatBottom * onBoardMask - (1 - onBoardMask) * 0.5, 0.06);
+    const flatPlane = -(by - 0.042);
+    dLoaf = smax(dLoaf, flatPlane * onBoardMask - (1 - onBoardMask) * 0.4, 0.055);
   }
 
-  // Comical deflated dimple on upper right shoulder (makes the lopsidedness instantly funny!)
-  const dDimple = sdEllipsoid(lx - 0.28, ly - 0.46, lz - 0.08, 0.26, 0.18, 0.24);
-  dLoaf = smax(dLoaf, -dDimple, 0.09);
+  // Rustic baked crust lumpiness & organic blisters
+  const crustBump =
+    (fbm3(lx * 4.8, ly * 4.8, lz * 4.8) - 0.5) * 0.038 +
+    (fbm3(lx * 13.0, ly * 13.0, lz * 13.0) - 0.5) * 0.012;
+  dLoaf += crustBump;
 
-  // Rustic organic surface lumps & blisters
-  const lump =
-    (fbm3(lx * 4.5, ly * 4.5, lz * 4.5) - 0.5) * 0.042 +
-    Math.sin(lx * 13 + lz * 9) * 0.008;
-  dLoaf += lump;
+  // DRAMATIC FRONT-FACING ARTISAN SOURDOUGH SCORE SLASH & FLARED CRISPY EAR!
+  // Positioned on the upper-front face of the puffed left dome so the camera sees it immediately!
+  // Diagonal axis running from lower-left-front (-0.52, 0.28, +0.32) up to upper-center-front (+0.05, 0.62, +0.20)
+  const sx = lx + 0.24;
+  const sy = ly - 0.44;
+  const slashU = sx * 0.80 + sy * 0.60; // along the slash
+  const slashV = -sx * 0.60 + sy * 0.80; // perpendicular across the slash
+  const slashCurve = slashV - 0.065 * Math.sin(slashU * 4.5);
+  const slashFrontMask = smoothstep(0.02, 0.22, lz); // faces front toward camera!
+  const slashLenMask = smoothstep(0.42, 0.25, Math.abs(slashU));
+  const slashMask = slashFrontMask * slashLenMask;
 
-  // Dramatic Artisan Sourdough Score Slash + Flared "Ear" across the puffed left-top dome!
-  // Diagonal curved groove running from (-0.42, 0.54, +0.20) to (+0.08, 0.60, -0.18)
-  const slashU = (lx + 0.18) * 0.82 - lz * 0.57;
-  const slashV = (lx + 0.18) * 0.57 + lz * 0.82;
-  const slashArc = slashV - 0.08 * Math.sin(slashU * 4.2);
-  const slashLenMask = smoothstep(0.42, 0.28, Math.abs(slashU));
-  const slashTopMask = smoothstep(0.28, 0.48, ly);
+  // Crisp raised artisan "ear" lip flaring upward above the open score cut!
+  const earRidge =
+    Math.exp(-Math.pow((slashCurve - 0.085) / 0.048, 2)) * slashMask * 0.068;
+  dLoaf -= earRidge;
 
-  // Flared crispy ear lip sticking up along one side of the score
-  const earLip =
-    Math.exp(-Math.pow((slashArc + 0.075) / 0.055, 2)) *
-    slashLenMask *
-    slashTopMask *
-    0.072;
-  dLoaf -= earLip;
+  // Wide carved open belly revealing golden airy inner sourdough crumb!
+  const scoreCut =
+    Math.exp(-Math.pow((slashCurve + 0.015) / 0.085, 2)) * slashMask * 0.088;
+  const dLoafFinal = dLoaf + scoreCut;
 
-  // Deep open score cavity revealing golden-amber inner crumb
-  const slashCarve =
-    Math.exp(-Math.pow((slashArc - 0.025) / 0.075, 2)) *
-    slashLenMask *
-    slashTopMask *
-    0.095;
-  const dLoafScored = dLoaf + slashCarve;
-
-  if (dLoafScored < d) {
-    d = dLoafScored;
-    // Inside the score slash -> golden airy crumb; outside -> mahogany/golden crust
-    mat = slashCarve > 0.030 ? MAT_LOAF_CRUMB : MAT_LOAF_CRUST;
+  if (dLoafFinal < d) {
+    d = dLoafFinal;
+    mat = scoreCut > 0.026 ? MAT_LOAF_CRUMB : MAT_LOAF_CRUST;
   }
 
   out.d = d;
   out.mat = mat;
 }
 
-// --- SDF: Countertop Storytelling Props (Spilled Flour Bag, Flour Mounds, Rolling Pin, Bowl) ---
+// --- SDF: Storytelling Kitchen Props (Spilled Flour Bag, Seamless Flour Mound, Rolling Pin, Ceramic Bowl) ---
 function evalProps(x: number, y: number, z: number, out: HitInfo): void {
   let d = out.d;
   let mat = out.mat;
 
-  // Only near countertop height
-  if (y > 1.15 && d < y - 1.15) return;
+  if (y > 1.05 && d < y - 1.05) return;
 
-  // 1. Spilled Flour Mound spreading across the left/front counter around the bag and robot feet
-  const fmx = x + 0.88;
-  const fmz = z - 0.42;
-  const distMound = Math.hypot(fmx * 0.85, fmz * 1.1);
-  if (distMound < 1.35 && y < 0.45) {
-    const moundNoise = (fbm2(x * 3.8, z * 3.8) - 0.5) * 0.05;
-    const hMound =
-      0.16 * Math.exp(-distMound * distMound * 3.2) +
-      0.065 * Math.exp(-Math.pow(Math.hypot(x + 0.35, z - 0.62), 2) * 5.5) +
-      moundNoise * Math.exp(-distMound * 1.4);
-    const dMound = y - Math.max(0.0, hMound);
-    if (hMound > 0.008 && dMound < d) {
-      d = dMound;
-      mat = MAT_FLOUR_MOUND;
+  // 1. Seamless spilled flour mound flowing out of the toppled bag across the counter
+  if (y < 0.36 && x > -1.75 && x < 0.45 && z > -0.35 && z < 1.35) {
+    const hM = flourMoundHeight(x, z);
+    if (hM > 0.002) {
+      const dMound = (y - hM) * 0.85;
+      if (dMound < d) {
+        d = dMound;
+        mat = MAT_FLOUR_MOUND;
+      }
     }
   }
 
-  // 2. Toppled Paper Flour Bag on the left (x = -1.42, z = 0.25), mouth open toward robot!
-  const bx0 = x + 1.44;
-  const by0 = y - 0.24;
-  const bz0 = z - 0.22;
-  if (Math.hypot(bx0, by0, bz0) - 0.65 < d) {
-    // Rotated horizontally, tilted slightly toward right/front
-    const ang = -0.35;
-    const c = Math.cos(ang);
-    const s = Math.sin(ang);
-    const lx = bx0 * c - bz0 * s;
-    const lz = bx0 * s + bz0 * c;
-    // Plump crumpled paper sack lying on its side
-    const crinkle = (fbm3(lx * 6, by0 * 6, lz * 6) - 0.5) * 0.025;
-    const bagTaper = 1.0 - smoothstep(0.1, 0.42, lx) * 0.22;
+  // 2. Authentic Crumpled Paper Flour Sack lying on its side on the left, mouth open spilling flour!
+  const bx0 = x - BAG_X;
+  const by0 = y - BAG_Y;
+  const bz0 = z - BAG_Z;
+  if (Math.hypot(bx0, by0, bz0) - 0.62 < d) {
+    const lx = bx0 * BAG_COS - bz0 * BAG_SIN;
+    const lz = bx0 * BAG_SIN + bz0 * BAG_COS;
+    const crinkle = (fbm3(lx * 7.5, by0 * 7.5, lz * 7.5) - 0.5) * 0.028;
+    // Slightly fuller toward the closed left bottom, crumpled narrower toward open right mouth
+    const pinch = 1.0 - smoothstep(0.05, 0.38, lx) * 0.18;
+    const earPinch = 1.0 + smoothstep(-0.18, -0.36, lx) * 0.14;
     let dBag =
-      sdRoundBox(lx, by0, lz, 0.36, 0.19 * bagTaper, 0.22 * bagTaper, 0.085) + crinkle;
-    // Open collapsed mouth facing right (+lx)
-    const dMouth = sdEllipsoid(lx - 0.38, by0 - 0.01, lz, 0.18, 0.12, 0.15);
-    dBag = smax(dBag, -dMouth, 0.03);
+      sdRoundBox(lx, by0, lz, 0.34, 0.18 * pinch, 0.21 * pinch * earPinch, 0.075) + crinkle;
+    // Open collapsed mouth facing right (+lx) pouring flour toward the robot
+    const dMouth = sdEllipsoid(lx - 0.36, by0 - 0.01, lz, 0.17, 0.115, 0.145);
+    dBag = smax(dBag, -dMouth, 0.028);
     // Flatten underside against counter
     dBag = smax(dBag, -y, 0.02);
     if (dBag < d) {
       d = dBag;
       mat = MAT_FLOUR_BAG;
     }
+    // White flour cascading directly out of the sack's open mouth!
+    const dSpill = sdEllipsoid(lx - 0.34, by0 + 0.07, lz, 0.16, 0.11, 0.14) + crinkle * 0.8;
+    if (dSpill < d) {
+      d = dSpill;
+      mat = MAT_FLOUR_MOUND;
+    }
   }
 
   // 3. Flour-dusted wooden rolling pin resting diagonally in front-left
-  if (Math.hypot(x + 1.05, y - 0.08, z - 0.92) - 0.55 < d) {
-    const dRollBody = sdCapsule(x, y, z, -1.32, 0.075, 0.82, -0.78, 0.075, 1.02, 0.068);
-    const dRollH1 = sdCapsule(x, y, z, -1.45, 0.075, 0.77, -1.32, 0.075, 0.82, 0.026);
-    const dRollH2 = sdCapsule(x, y, z, -0.78, 0.075, 1.02, -0.65, 0.075, 1.07, 0.026);
+  if (Math.hypot(x + 0.86, y - 0.08, z - 0.86) - 0.55 < d) {
+    const dRollBody = sdCapsule(x, y, z, -1.14, 0.072, 0.77, -0.58, 0.072, 0.96, 0.064);
+    const dRollH1 = sdCapsule(x, y, z, -1.27, 0.072, 0.72, -1.14, 0.072, 0.77, 0.025);
+    const dRollH2 = sdCapsule(x, y, z, -0.58, 0.072, 0.96, -0.45, 0.072, 1.01, 0.025);
     const dPin = Math.min(dRollBody, Math.min(dRollH1, dRollH2));
     if (dPin < d) {
       d = dPin;
@@ -688,26 +667,25 @@ function evalProps(x: number, y: number, z: number, out: HitInfo): void {
     }
   }
 
-  // 4. Warm Ceramic Mixing Bowl on the right counter (x = 1.32, z = 0.45) for balanced framing
-  const mbx = x - 1.32;
-  const mby = y - 0.24;
-  const mbz = z - 0.45;
+  // 4. Warm Glazed Terracotta Mixing Bowl on right counter (x = 1.15, z = 0.42)
+  const mbx = x - 1.15;
+  const mby = y - 0.23;
+  const mbz = z - 0.42;
   if (Math.hypot(mbx, mby, mbz) - 0.55 < d) {
-    const dOuter = sdEllipsoid(mbx, mby + 0.05, mbz, 0.34, 0.28, 0.34);
-    const dCutTop = mby - 0.12;
+    const dOuter = sdEllipsoid(mbx, mby + 0.05, mbz, 0.32, 0.27, 0.32);
+    const dCutTop = mby - 0.11;
     const dCutBot = -(y - 0.01);
-    let dBowl = smax(dOuter, Math.max(dCutTop, dCutBot), 0.025);
-    const dInner = sdEllipsoid(mbx, mby + 0.08, mbz, 0.295, 0.24, 0.295);
+    let dBowl = smax(dOuter, Math.max(dCutTop, dCutBot), 0.022);
+    const dInner = sdEllipsoid(mbx, mby + 0.08, mbz, 0.275, 0.23, 0.275);
     dBowl = smax(dBowl, -dInner, 0.015);
-    // Rim lip
-    const dRim = sdTorusY(mbx, y - 0.355, mbz, 0.315, 0.022);
-    dBowl = smin(dBowl, dRim, 0.015);
+    const dRim = sdTorusY(mbx, y - 0.34, mbz, 0.295, 0.021);
+    dBowl = smin(dBowl, dRim, 0.014);
     if (dBowl < d) {
       d = dBowl;
       mat = MAT_BOWL;
     }
-    // Wooden spoon resting in bowl
-    const dBowlSpoon = sdCapsule(x, y, z, 1.24, 0.12, 0.42, 1.58, 0.62, 0.38, 0.022);
+    // Wooden whisk/spoon resting inside bowl
+    const dBowlSpoon = sdCapsule(x, y, z, 1.07, 0.12, 0.39, 1.40, 0.62, 0.35, 0.021);
     if (dBowlSpoon < d) {
       d = dBowlSpoon;
       mat = MAT_WOOD_PROP;
@@ -728,30 +706,57 @@ function mapScene(
   checkProps: boolean,
   out: HitInfo,
 ): void {
-  // Countertop plane (y = 0) and cozy kitchen back wall (z = -2.25)
   let d = y;
   let mat = MAT_COUNTER;
 
-  const dWall = z + 2.25;
+  const dWall = z + 2.15;
   if (dWall < d) {
     d = dWall;
     mat = MAT_WALL;
   }
 
-  // Cozy wooden back shelf on the wall (softly visible in background, y = 2.68, z = -1.95)
-  if (z < -1.45 && y > 2.2) {
-    const dShelf = sdRoundBox(x - 0.85, y - 2.62, z + 2.02, 1.25, 0.055, 0.22, 0.02);
+  // Cozy warm kitchen back shelf & background props (far right, softly out of focus!)
+  if (z < -1.45 && y > 1.75) {
+    // Rich wooden wall shelf on the right
+    const dShelf = sdRoundBox(x - 1.25, y - 2.38, z + 1.94, 1.05, 0.052, 0.22, 0.02);
     if (dShelf < d) {
       d = dShelf;
       mat = MAT_WOOD_PROP;
     }
-    // Two soft background ceramic jars on the shelf (far right, clear of sourdough silhouette!)
-    const dJar1 = sdCylinderY(x - 1.55, y - 2.90, z + 1.98, 0.14, 0.22);
-    const dJar2 = sdCylinderY(x - 1.22, y - 2.83, z + 2.02, 0.11, 0.15);
-    const dJars = Math.min(dJar1, dJar2);
-    if (dJars < d) {
-      d = dJars;
+    // Gleaming copper saucepan silhouette on shelf
+    const dPot = sdCylinderY(x - 1.42, y - 2.60, z + 1.92, 0.17, 0.15);
+    if (dPot < d) {
+      d = dPot;
+      mat = MAT_COPPER;
+    }
+    // Cream ceramic jar
+    const dJar = sdCylinderY(x - 1.02, y - 2.63, z + 1.95, 0.12, 0.19);
+    if (dJar < d) {
+      d = dJar;
+      mat = MAT_ROBOT_CREAM;
+    }
+    // Little terracotta pot with green kitchen herb on right edge of shelf
+    const dHerbPot = sdCylinderY(x - 1.84, y - 2.54, z + 1.92, 0.11, 0.11);
+    if (dHerbPot < d) {
+      d = dHerbPot;
       mat = MAT_BOWL;
+    }
+    const dHerb = smin(
+      sdSphere(x - 1.84, y - 2.74, z + 1.92, 0.13),
+      sdSphere(x - 1.76, y - 2.79, z + 1.90, 0.10),
+      0.06,
+    );
+    if (dHerb < d) {
+      d = dHerb;
+      mat = MAT_HERB;
+    }
+    // Hanging copper pan below shelf on far right
+    const dPan = sdCylinderY(x - 1.58, y - 1.98, z + 2.02, 0.025, 0.15);
+    const dPanBody = sdEllipsoid(x - 1.58, y - 1.96, z + 2.02, 0.20, 0.20, 0.045);
+    const dHang = Math.min(dPan, dPanBody);
+    if (dHang < d) {
+      d = dHang;
+      mat = MAT_COPPER;
     }
   }
 
@@ -763,7 +768,6 @@ function mapScene(
   if (checkProps) evalProps(x, y, z, out);
 }
 
-// Compute surface normal via tetrahedron finite differences
 function calcNormal(
   x: number,
   y: number,
@@ -789,7 +793,6 @@ function calcNormal(
   return [nx / len, ny / len, nz / len];
 }
 
-// Soft shadow march toward key light
 function calcSoftShadow(
   ox: number,
   oy: number,
@@ -801,18 +804,18 @@ function calcSoftShadow(
   k: number,
 ): number {
   let res = 1.0;
-  let t = 0.035;
+  let t = 0.032;
   const h: HitInfo = { d: 0, mat: 0 };
-  for (let i = 0; i < 28 && t < maxT; i++) {
-    mapScene(ox + lx * t, oy + ly * t, oz + lz * t, true, true, true, h);
+  const cP = oy < 1.1;
+  for (let i = 0; i < 22 && t < maxT; i++) {
+    mapScene(ox + lx * t, oy + ly * t, oz + lz * t, true, true, cP, h);
     if (h.d < 0.002) return 0.0;
     res = Math.min(res, (k * h.d) / t);
-    t += clamp(h.d, 0.025, 0.25);
+    t += clamp(h.d, 0.028, 0.28);
   }
   return clamp(res, 0, 1);
 }
 
-// Fast Ambient Occlusion (4 taps)
 function calcAO(
   px: number,
   py: number,
@@ -828,119 +831,116 @@ function calcAO(
   let sca = 1.0;
   const h: HitInfo = { d: 0, mat: 0 };
   for (let i = 1; i <= 4; i++) {
-    const dist = 0.03 + 0.095 * i;
+    const dist = 0.028 + 0.092 * i;
     mapScene(px + nx * dist, py + ny * dist, pz + nz * dist, cR, cL, cP, h);
     occ += (dist - h.d) * sca;
     sca *= 0.65;
   }
-  return clamp(1.0 - 1.85 * occ, 0.15, 1.0);
+  return clamp(1.0 - 1.95 * occ, 0.14, 1.0);
 }
 
 // --- Expressive Robot Face Screen Shader ---
-// Evaluates glowing warm hopeful eyes (left wide & sparkling, right squinting proudly!)
-// plus happy little proud smile & warm blush cheeks!
 function shadeRobotFace(
   hx: number,
   hy: number,
-  hz: number,
 ): { r: number; g: number; b: number; emitR: number; emitG: number; emitB: number; flour: number } {
-  // Base dark warm-charcoal glass screen
-  let r = 0.028;
-  let g = 0.036;
-  let b = 0.048;
+  // Deep rich charcoal-teal glass screen so glowing eyes pop with Pixar clarity!
+  const r = 0.018;
+  const g = 0.026;
+  const b = 0.036;
 
   let emitR = 0.0;
   let emitG = 0.0;
   let emitB = 0.0;
 
-  // Subtle soft vignette glow inside visor
+  // Subtle warm inner screen backlight
   const rad = Math.hypot(hx / 0.30, hy / 0.19);
-  const bgGlow = Math.exp(-rad * rad * 1.4) * 0.05;
-  emitR += bgGlow * 0.35;
+  const bgGlow = Math.exp(-rad * rad * 1.5) * 0.04;
+  emitR += bgGlow * 0.4;
   emitG += bgGlow * 0.65;
-  emitB += bgGlow * 0.78;
+  emitB += bgGlow * 0.8;
 
-  // --- LEFT EYE (viewer's left, hx < 0): Big wide hopeful sparkling eye! ---
-  const elx = hx + 0.115;
-  const ely = hy - 0.015;
-  const dEyeL = Math.hypot(elx * 1.05, ely * 0.92);
-  // Outer warm glow halo
-  const glowL = Math.exp(-Math.pow(Math.max(0, dEyeL - 0.055) / 0.048, 2)) * 0.55;
-  // Bright glowing eye iris (warm golden-amber-white, super friendly!)
-  const irisL = smoothstep(0.068, 0.056, dEyeL);
-  // Subtle happy lower-lid cheek push (makes eye look genuinely joyful & hopeful!)
-  const lowerLid = smoothstep(-0.046, -0.028, ely - elx * elx * 1.8);
+  // --- LEFT EYE (viewer's left, hx < 0): Big wide hopeful soulful sparkling eye! ---
+  const elx = hx + 0.118;
+  const ely = hy - 0.014;
+  const dEyeL = Math.hypot(elx * 1.02, ely * 0.90);
+  const glowL = Math.exp(-Math.pow(Math.max(0, dEyeL - 0.058) / 0.046, 2)) * 0.55;
+  const irisL = smoothstep(0.072, 0.060, dEyeL);
+  // Happy upturned lower cheek lid
+  const lowerLid = smoothstep(-0.050, -0.032, ely - elx * elx * 1.9);
   const eyeLMask = irisL * lowerLid;
 
-  // Dark pupil slightly looking up-right toward the viewer/loaf with shiny catchlights
+  // Expressive pupil looking slightly up & hopeful with two bright star catchlights!
   const pupilD = Math.hypot(elx - 0.008, ely - 0.010);
-  const pupilMask = smoothstep(0.033, 0.025, pupilD);
-  // Big glossy Pixar catchlight + secondary sparkle
-  const catch1 = smoothstep(0.020, 0.012, Math.hypot(elx + 0.015, ely - 0.024));
-  const catch2 = smoothstep(0.010, 0.005, Math.hypot(elx - 0.018, ely + 0.012));
+  const pupilMask = smoothstep(0.036, 0.027, pupilD);
+  const catch1 = smoothstep(0.022, 0.013, Math.hypot(elx + 0.016, ely - 0.025));
+  const catch2 = smoothstep(0.011, 0.006, Math.hypot(elx - 0.018, ely + 0.010));
 
-  // Warm cyan-gold glowing eye color
-  const eyeColR = mix(1.0, 0.25, pupilMask * 0.65) + catch1 * 1.2 + catch2 * 0.8;
-  const eyeColG = mix(0.88, 0.20, pupilMask * 0.65) + catch1 * 1.2 + catch2 * 0.8;
-  const eyeColB = mix(0.45, 0.12, pupilMask * 0.65) + catch1 * 1.1 + catch2 * 0.8;
+  const eyeColR = mix(1.0, 0.18, pupilMask * 0.72) + catch1 * 1.35 + catch2 * 0.9;
+  const eyeColG = mix(0.86, 0.16, pupilMask * 0.72) + catch1 * 1.35 + catch2 * 0.9;
+  const eyeColB = mix(0.42, 0.10, pupilMask * 0.72) + catch1 * 1.25 + catch2 * 0.85;
 
-  emitR += glowL * 0.95 + eyeLMask * eyeColR * 1.45;
-  emitG += glowL * 0.72 + eyeLMask * eyeColG * 1.45;
-  emitB += glowL * 0.25 + eyeLMask * eyeColB * 1.45;
+  emitR += glowL * 0.98 + eyeLMask * eyeColR * 1.55;
+  emitG += glowL * 0.74 + eyeLMask * eyeColG * 1.55;
+  emitB += glowL * 0.24 + eyeLMask * eyeColB * 1.55;
 
-  // --- RIGHT EYE (viewer's right, hx > 0): Proud happy squinting eye (`^` arc!) ---
-  const erx = hx - 0.115;
-  const ery = hy - 0.020;
-  // Inverted parabola arc: y = 0.024 - 5.2 * x^2 for |x| < 0.072
-  const arcX = clamp(erx, -0.068, 0.068);
-  const arcY = 0.026 - 6.2 * arcX * arcX;
+  // Cute hopeful raised eyebrow arc above left eye
+  const bxL = clamp(elx, -0.055, 0.055);
+  const byL = 0.095 - 3.2 * bxL * bxL + bxL * 0.12;
+  const dBrowL = Math.hypot(elx - bxL, ely - byL);
+  const browL = smoothstep(0.012, 0.006, dBrowL) * 0.85;
+  emitR += browL * 1.1;
+  emitG += browL * 0.85;
+  emitB += browL * 0.35;
+
+  // --- RIGHT EYE (viewer's right, hx > 0): Crisp joyful proud squinting eye (`^`)! ---
+  const erx = hx - 0.118;
+  const ery = hy - 0.016;
+  const arcX = clamp(erx, -0.072, 0.072);
+  const arcY = 0.032 - 6.4 * arcX * arcX;
   const dSquint = Math.hypot(erx - arcX, ery - arcY);
-  const squintCore = smoothstep(0.020, 0.011, dSquint);
-  const squintGlow = Math.exp(-Math.pow(dSquint / 0.042, 2)) * 0.65;
+  const squintCore = smoothstep(0.021, 0.011, dSquint);
+  const squintGlow = Math.exp(-Math.pow(dSquint / 0.040, 2)) * 0.60;
 
-  emitR += squintGlow * 1.0 + squintCore * 1.65;
-  emitG += squintGlow * 0.78 + squintCore * 1.45;
-  emitB += squintGlow * 0.28 + squintCore * 0.78;
+  emitR += squintGlow * 1.0 + squintCore * 1.75;
+  emitG += squintGlow * 0.76 + squintCore * 1.50;
+  emitB += squintGlow * 0.25 + squintCore * 0.78;
 
-  // --- EARNEST PROUD SMILE (cute glowing U-arc centered below eyes) ---
-  const mx = clamp(hx, -0.052, 0.052);
-  const my = -0.088 + 6.5 * mx * mx;
+  // --- EARNEST PROUD BEAMING SMILE ---
+  const mx = clamp(hx, -0.058, 0.058);
+  const my = -0.088 + 6.8 * mx * mx;
   const dMouth = Math.hypot(hx - mx, hy - my);
-  const mouthCore = smoothstep(0.013, 0.006, dMouth);
-  const mouthGlow = Math.exp(-Math.pow(dMouth / 0.028, 2)) * 0.45;
-  emitR += mouthGlow * 1.0 + mouthCore * 1.35;
-  emitG += mouthGlow * 0.72 + mouthCore * 1.15;
-  emitB += mouthGlow * 0.28 + mouthCore * 0.55;
+  const mouthCore = smoothstep(0.014, 0.007, dMouth);
+  const mouthGlow = Math.exp(-Math.pow(dMouth / 0.026, 2)) * 0.42;
+  emitR += mouthGlow * 1.0 + mouthCore * 1.45;
+  emitG += mouthGlow * 0.70 + mouthCore * 1.20;
+  emitB += mouthGlow * 0.25 + mouthCore * 0.55;
 
-  // --- WARM ROSY CHEEK BLUSH DOTS (instantly doubles cuteness & warmth!) ---
-  const blushL = Math.exp(-Math.pow(Math.hypot((hx + 0.185) * 0.8, (hy + 0.068) * 1.35) / 0.045, 2));
-  const blushR = Math.exp(-Math.pow(Math.hypot((hx - 0.185) * 0.8, (hy + 0.068) * 1.35) / 0.045, 2));
-  const blush = (blushL + blushR) * 0.48;
-  emitR += blush * 1.2;
-  emitG += blush * 0.36;
-  emitB += blush * 0.28;
+  // --- WARM ROSY CHEEK BLUSHES ---
+  const blushL = Math.exp(-Math.pow(Math.hypot((hx + 0.195) * 0.8, (hy + 0.072) * 1.35) / 0.044, 2));
+  const blushR = Math.exp(-Math.pow(Math.hypot((hx - 0.195) * 0.8, (hy + 0.072) * 1.35) / 0.044, 2));
+  const blush = (blushL + blushR) * 0.55;
+  emitR += blush * 1.25;
+  emitG += blush * 0.34;
+  emitB += blush * 0.26;
 
-  // Subtle horizontal CRT scanline texture
-  const scan = 0.93 + 0.07 * Math.sin(hy * 240.0);
+  // Subtle scanlines
+  const scan = 0.94 + 0.06 * Math.sin(hy * 240.0);
   emitR *= scan;
   emitG *= scan;
   emitB *= scan;
 
-  // Flour smudge on the top-left corner & lower-right edge of the glass visor (keeping eyes crystal-clear!)
-  const smudgeNoise = fbm2(hx * 14 + 2.1, hy * 14 - 1.3);
-  const cornerSmudge =
-    smoothstep(0.18, 0.30, Math.hypot(hx + 0.16, hy - 0.14)) *
-    smoothstep(0.42, 0.68, smudgeNoise);
-  const visorFlour =
-    smoothstep(0.19, 0.27, Math.hypot(hx + 0.04, hy - 0.01)) *
-    smoothstep(0.48, 0.72, smudgeNoise) *
-    0.72 +
-    (1.0 - smoothstep(0.04, 0.14, Math.hypot(hx + 0.21, hy - 0.12))) *
-      smoothstep(0.35, 0.65, smudgeNoise) *
-      0.85;
-  const flour = clamp(visorFlour * 0.85 + cornerSmudge * 0.15, 0, 0.82);
+  // Playful white flour smudges strictly on the upper-left corner & lower rim of glass (keeping eyes 100% crisp!)
+  const smudgeNoise = fbm2(hx * 16 + 2.1, hy * 16 - 1.3);
+  const topLeftSplat =
+    smoothstep(0.145, 0.03, Math.hypot(hx + 0.23, hy - 0.135)) *
+    smoothstep(0.32, 0.62, smudgeNoise);
+  const rimDust =
+    smoothstep(0.22, 0.30, Math.hypot(hx * 0.85, hy * 1.15)) *
+    smoothstep(0.45, 0.72, smudgeNoise) *
+    0.72;
+  const flour = clamp(topLeftSplat * 0.92 + rimDust * 0.65, 0, 0.88);
 
-  // If flour sits on the glass, it softens the screen emission underneath
   const vis = 1.0 - flour * 0.88;
   emitR *= vis;
   emitG *= vis;
@@ -949,18 +949,18 @@ function shadeRobotFace(
   return { r, g, b, emitR, emitG, emitB, flour };
 }
 
-// --- Material & Lighting Evaluation ---
-// Warm morning key light from kitchen window on the upper-left-front
-const KEY_LEN = Math.hypot(-0.62, 0.66, 0.42);
-const KEY_X = -0.62 / KEY_LEN;
-const KEY_Y = 0.66 / KEY_LEN;
+// --- Warm Pixar Feature Lighting Setup ---
+// Golden morning sun pouring from upper-left kitchen window
+const KEY_LEN = Math.hypot(-0.66, 0.62, 0.42);
+const KEY_X = -0.66 / KEY_LEN;
+const KEY_Y = 0.62 / KEY_LEN;
 const KEY_Z = 0.42 / KEY_LEN;
 
-// Warm golden rim/backlight from the window behind-left
-const RIM_LEN = Math.hypot(-0.55, 0.50, -0.66);
-const RIM_X = -0.55 / RIM_LEN;
-const RIM_Y = 0.50 / RIM_LEN;
-const RIM_Z = -0.66 / RIM_LEN;
+// Strong golden rim/backlight from the window behind-left (carves clean hero silhouette!)
+const RIM_LEN = Math.hypot(-0.56, 0.48, -0.67);
+const RIM_X = -0.56 / RIM_LEN;
+const RIM_Y = 0.48 / RIM_LEN;
+const RIM_Z = -0.67 / RIM_LEN;
 
 function shadeHit(
   px: number,
@@ -989,245 +989,318 @@ function shadeHit(
   let flourAmt = 0.0;
 
   const n3 = fbm3(px * 4.5, py * 4.5, pz * 4.5);
-  const nFine = fbm3(px * 13.0, py * 13.0, pz * 13.0);
+  const nFine = fbm3(px * 14.0, py * 14.0, pz * 14.0);
 
   if (mat === MAT_COUNTER) {
-    // Warm honey-oak butcher block counter
-    const plankId = Math.floor(pz * 3.5);
-    const grain = fbm2(px * 3.0 + plankId * 7.3, pz * 22.0);
-    const seam = smoothstep(0.015, 0.0, Math.abs(((pz * 3.5) % 1 + 1) % 1 - 0.5) - 0.48);
-    const tone = 0.85 + 0.25 * grain - seam * 0.22;
-    ar = 0.46 * tone;
-    ag = 0.27 * tone;
-    ab = 0.13 * tone;
-    rough = 0.36;
-    specAmt = 0.28;
+    // Rich warm honey-walnut butcher block counter (deep enough that white flour POPS!)
+    const plankId = Math.floor(pz * 3.6);
+    const grain = fbm2(px * 3.2 + plankId * 7.3, pz * 24.0);
+    const seam = smoothstep(0.018, 0.0, Math.abs((((pz * 3.6) % 1) + 1) % 1 - 0.5) - 0.48);
+    const tone = 0.78 + 0.32 * grain - seam * 0.28;
+    ar = 0.34 * tone;
+    ag = 0.175 * tone;
+    ab = 0.075 * tone;
+    rough = 0.34;
+    specAmt = 0.32;
 
-    // Generous spilled flour dusting across the counter (heaviest on left near bag & around robot)
-    const distLeft = Math.hypot((px + 0.72) * 0.72, (pz - 0.45) * 0.9);
-    const distMid = Math.hypot((px + 0.05) * 0.85, (pz - 0.55) * 1.1);
+    // Seamless feathered spilled flour powder across the counter + cute flour footprints!
+    const distLeft = Math.hypot((px + 0.74) * 0.75, (pz - 0.45) * 0.92);
+    const distMid = Math.hypot((px + 0.02) * 0.88, (pz - 0.52) * 1.15);
     const dustBase =
-      Math.exp(-distLeft * distLeft * 0.85) * 0.92 +
-      Math.exp(-distMid * distMid * 1.45) * 0.58;
-    const dustPat = smoothstep(0.28, 0.68, dustBase + (n3 - 0.5) * 0.48 + (nFine - 0.5) * 0.22);
+      Math.exp(-distLeft * distLeft * 1.05) * 0.95 +
+      Math.exp(-distMid * distMid * 1.65) * 0.55;
+    const dustPat = smoothstep(0.24, 0.66, dustBase + (n3 - 0.5) * 0.52 + (nFine - 0.5) * 0.24);
 
-    // Cute tiny robot flour footprints stepping forward on the counter!
-    const fp1 = smoothstep(0.11, 0.07, Math.hypot((px + 0.35) * 1.1, (pz - 0.78) * 0.7));
-    const fp2 = smoothstep(0.11, 0.07, Math.hypot((px - 0.12) * 1.1, (pz - 0.92) * 0.7));
-    flourAmt = clamp(Math.max(dustPat * 0.92, (fp1 + fp2) * 0.88), 0, 0.96);
+    // Cute snowy robot footprints on the warm dark wood counter!
+    const fp1 = smoothstep(0.105, 0.065, Math.hypot((px + 0.28) * 1.15, (pz - 0.76) * 0.68));
+    const fp2 = smoothstep(0.105, 0.065, Math.hypot((px - 0.16) * 1.15, (pz - 0.88) * 0.68));
+    flourAmt = clamp(Math.max(dustPat * 0.94, (fp1 + fp2) * 0.88), 0, 0.96);
   } else if (mat === MAT_ROBOT_TEAL) {
-    // Vintage KitchenAid robin's-egg mint/teal glossy enamel
-    ar = 0.20;
-    ag = 0.58;
-    ab = 0.56;
+    // Rich vintage robin's-egg mint/teal glossy enamel
+    ar = 0.14;
+    ag = 0.50;
+    ab = 0.49;
     rough = 0.20;
-    specAmt = 0.65;
+    specAmt = 0.68;
 
-    // Upward-facing & left-side flour dusting on robot's head, shoulders, cheeks, feet!
-    const topDust = smoothstep(0.15, 0.75, ny) * smoothstep(0.32, 0.66, n3 + 0.14);
-    const leftSplat = smoothstep(0.2, -0.45, px - ROB_X) * smoothstep(0.38, 0.72, n3);
-    const headSplat =
-      smoothstep(0.25, 0.05, Math.hypot(px - (ROB_X - 0.26), py - 1.62, pz - (ROB_Z + 0.22))) *
-      smoothstep(0.32, 0.62, nFine);
-    const footDust = smoothstep(0.22, 0.04, py) * smoothstep(0.30, 0.62, n3);
-    flourAmt = clamp(topDust * 0.78 + leftSplat * 0.42 + headSplat * 0.85 + footDust * 0.75, 0, 0.92);
+    // Playful white flour dusting on robot's forehead, cheeks, top bezel, shoulders, hands & feet!
+    const topDust = smoothstep(0.15, 0.78, ny) * smoothstep(0.30, 0.64, n3 + 0.16);
+    const leftSplat = smoothstep(0.15, -0.45, px - ROB_X) * smoothstep(0.36, 0.70, n3);
+    const cheekSplat =
+      smoothstep(0.26, 0.04, Math.hypot(px - (ROB_X - 0.28), py - 1.56, pz - (ROB_Z + 0.24))) *
+      smoothstep(0.28, 0.60, nFine);
+    const handDust = smoothstep(1.85, 2.12, py) * smoothstep(0.28, 0.62, n3) * 0.82;
+    const footDust = smoothstep(0.22, 0.03, py) * smoothstep(0.26, 0.58, n3);
+    flourAmt = clamp(
+      topDust * 0.75 + leftSplat * 0.40 + cheekSplat * 0.92 + handDust + footDust * 0.78,
+      0,
+      0.93,
+    );
   } else if (mat === MAT_ROBOT_CREAM) {
-    // Warm vintage vanilla cream enamel
-    ar = 0.88;
-    ag = 0.82;
-    ab = 0.70;
+    ar = 0.86;
+    ag = 0.79;
+    ab = 0.66;
     rough = 0.26;
     specAmt = 0.45;
-    flourAmt = clamp(smoothstep(0.2, 0.8, ny) * smoothstep(0.38, 0.70, n3) * 0.7, 0, 0.75);
+    flourAmt = clamp(smoothstep(0.15, 0.8, ny) * smoothstep(0.34, 0.68, n3) * 0.75, 0, 0.82);
   } else if (mat === MAT_ROBOT_BRASS) {
-    // Warm brushed antique brass/copper joints & ear dials
     ar = 0.82;
-    ag = 0.58;
-    ab = 0.24;
-    rough = 0.24;
-    specAmt = 0.85;
-    metallic = 0.72;
-    flourAmt = clamp(smoothstep(0.3, 0.85, ny) * smoothstep(0.42, 0.72, n3) * 0.55, 0, 0.6);
+    ag = 0.56;
+    ab = 0.20;
+    rough = 0.22;
+    specAmt = 0.88;
+    metallic = 0.78;
+    flourAmt = clamp(smoothstep(0.3, 0.85, ny) * smoothstep(0.42, 0.72, n3) * 0.50, 0, 0.58);
   } else if (mat === MAT_ROBOT_DARK) {
-    ar = 0.14;
-    ag = 0.15;
-    ab = 0.17;
-    rough = 0.65;
-    specAmt = 0.15;
-    flourAmt = clamp(smoothstep(0.15, 0.02, py) * 0.65, 0, 0.7);
+    ar = 0.12;
+    ag = 0.13;
+    ab = 0.15;
+    rough = 0.62;
+    specAmt = 0.18;
+    flourAmt = clamp(smoothstep(0.14, 0.02, py) * 0.70, 0, 0.75);
   } else if (mat === MAT_ROBOT_SCREEN) {
-    const [hx, hy, hz] = toHeadLocal(px, py, pz);
-    const f = shadeRobotFace(hx, hy, hz);
+    const [hx, hy] = toHeadLocal(px, py, pz);
+    const f = shadeRobotFace(hx, hy);
     ar = f.r;
     ag = f.g;
     ab = f.b;
     emitR = f.emitR;
     emitG = f.emitG;
     emitB = f.emitB;
-    rough = 0.08;
+    rough = 0.07;
     specAmt = 0.95;
     flourAmt = f.flour;
   } else if (mat === MAT_APRON) {
-    // Cozy warm terracotta-gingham / linen kitchen apron with subtle woven stripes!
-    const stripeX = Math.sin((px - ROB_X) * 58) > 0.35 ? 1 : 0;
-    const stripeY = Math.sin(py * 58) > 0.35 ? 1 : 0;
-    const gingham = (stripeX + stripeY) * 0.5;
-    ar = mix(0.88, 0.76, gingham);
-    ag = mix(0.80, 0.36, gingham);
-    ab = mix(0.70, 0.26, gingham);
-    rough = 0.85;
-    specAmt = 0.06;
-
-    // Big comical flour handprint / explosion smudge across the apron!
-    const smudge1 = smoothstep(0.28, 0.05, Math.hypot(px - (ROB_X - 0.08), py - 0.68));
-    const smudge2 = smoothstep(0.24, 0.04, Math.hypot(px - (ROB_X + 0.11), py - 0.52));
-    const apronDust = (smudge1 * 0.85 + smudge2 * 0.72 + 0.25) * smoothstep(0.28, 0.64, n3 + 0.15);
-    flourAmt = clamp(apronDust, 0, 0.93);
-  } else if (mat === MAT_CHEF_HAT) {
-    // Crisp puffy white cotton chef toque with subtle pleats
-    ar = 0.95;
-    ag = 0.93;
-    ab = 0.89;
-    rough = 0.82;
-    specAmt = 0.08;
-  } else if (mat === MAT_BOARD) {
-    // Rustic warm walnut/maple wooden bread paddle
-    const [bx, , bz] = toBoardLocal(px, py, pz);
-    const grain = fbm2(bx * 2.5, bz * 16.0);
-    const t = 0.82 + 0.30 * grain;
-    ar = 0.54 * t;
-    ag = 0.33 * t;
-    ab = 0.16 * t;
-    rough = 0.52;
-    specAmt = 0.20;
-    // Flour dusted across the top of the bread board!
-    flourAmt = clamp(smoothstep(0.3, 0.8, ny) * smoothstep(0.30, 0.68, n3 + 0.12) * 0.78, 0, 0.85);
-  } else if (mat === MAT_LOAF_CRUST) {
-    // Artisan sourdough crust: deep toasted mahogany top -> warm golden-amber sides -> flour dusting!
-    const [bx, by, bz] = toBoardLocal(px, py, pz);
-    const hNorm = clamp((by - 0.08) / 0.58, 0, 1);
-    const bakeGrad = smoothstep(0.08, 0.88, hNorm + (n3 - 0.5) * 0.28);
-    // Warm golden ochre base transitioning to rich caramelized chestnut/mahogany on top & ear
-    ar = mix(0.74, 0.36, bakeGrad);
-    ag = mix(0.45, 0.15, bakeGrad);
-    ab = mix(0.16, 0.045, bakeGrad);
-    // Subtle dark crispy blisters
-    const blister = smoothstep(0.68, 0.82, nFine);
-    ar *= 1.0 - blister * 0.35;
-    ag *= 1.0 - blister * 0.42;
-    ab *= 1.0 - blister * 0.45;
-    rough = 0.62;
-    specAmt = 0.18;
-
-    // Warped artisan banneton flour rings + rustic flour dusting on the crust!
-    const ringCoord = Math.hypot(bx + 0.12, bz * 1.15) * 26.0 + n3 * 4.5;
-    const rings = smoothstep(0.25, 0.80, Math.sin(ringCoord) * 0.5 + 0.5);
-    const flourCrust =
-      smoothstep(0.15, 0.75, ny) *
-      (rings * 0.55 + smoothstep(0.42, 0.72, n3) * 0.55) *
-      smoothstep(0.95, 0.45, hNorm);
-    flourAmt = clamp(flourCrust * 0.75, 0, 0.78);
-  } else if (mat === MAT_LOAF_CRUMB) {
-    // Exposed inside of the sourdough score slash: warm golden-cream airy crumb!
-    const pore = smoothstep(0.38, 0.68, nFine);
-    ar = mix(0.92, 0.74, pore);
-    ag = mix(0.76, 0.55, pore);
-    ab = mix(0.46, 0.28, pore);
-    rough = 0.88;
+    // Classic warm cream & terracotta-red woven gingham/striped kitchen apron!
+    const sx = Math.sin((px - ROB_X) * 66) > 0.25 ? 1 : 0;
+    const sy = Math.sin(py * 66) > 0.25 ? 1 : 0;
+    const gham = (sx + sy) * 0.5;
+    ar = mix(0.86, 0.68, gham);
+    ag = mix(0.76, 0.22, gham);
+    ab = mix(0.64, 0.16, gham);
+    // Subtle dark stitched seam at pocket top
+    const pocketTop = smoothstep(0.012, 0.003, Math.abs(py - 0.625)) * smoothstep(0.155, 0.135, Math.abs(px - ROB_X));
+    ar *= 1.0 - pocketTop * 0.25;
+    ag *= 1.0 - pocketTop * 0.25;
+    ab *= 1.0 - pocketTop * 0.25;
+    rough = 0.86;
     specAmt = 0.05;
-  } else if (mat === MAT_FLOUR_MOUND) {
-    // Soft powdery bright warm-white flour pile
+
+    // Big unmistakable messy white flour handprints & splatters across the apron!
+    const splat1 = smoothstep(0.24, 0.04, Math.hypot(px - (ROB_X - 0.10), py - 0.64));
+    const splat2 = smoothstep(0.20, 0.03, Math.hypot(px - (ROB_X + 0.12), py - 0.50));
+    const splat3 = smoothstep(0.18, 0.03, Math.hypot(px - (ROB_X + 0.02), py - 0.84));
+    const apronDust =
+      (splat1 * 0.95 + splat2 * 0.78 + splat3 * 0.68 + 0.18) *
+      smoothstep(0.24, 0.60, n3 + 0.16);
+    flourAmt = clamp(apronDust, 0, 0.94);
+  } else if (mat === MAT_APRON_STRAP) {
+    // Matching deep warm terracotta-red apron straps
+    ar = 0.66;
+    ag = 0.22;
+    ab = 0.16;
+    rough = 0.82;
+    specAmt = 0.06;
+    flourAmt = clamp(smoothstep(0.35, 0.72, n3) * 0.45, 0, 0.5);
+  } else if (mat === MAT_CHEF_HAT) {
+    // Bright crisp white cotton chef toque (with subtle warm translucency so it stays bright!)
     ar = 0.96;
     ag = 0.94;
     ab = 0.90;
+    rough = 0.78;
+    specAmt = 0.10;
+  } else if (mat === MAT_BOARD) {
+    // Warm honey-oak wooden bread paddle
+    const [bx, , bz] = toBoardLocal(px, py, pz);
+    const grain = fbm2(bx * 2.8, bz * 18.0);
+    const t = 0.78 + 0.34 * grain;
+    ar = 0.48 * t;
+    ag = 0.27 * t;
+    ab = 0.12 * t;
+    rough = 0.48;
+    specAmt = 0.22;
+    flourAmt = clamp(smoothstep(0.25, 0.78, ny) * smoothstep(0.26, 0.65, n3 + 0.15) * 0.82, 0, 0.88);
+  } else if (mat === MAT_LOAF_CRUST) {
+    // Rich, appetizing artisan sourdough crust!
+    // Deep caramelized mahogany-chestnut crown & crispy dark ear -> warm golden-amber belly!
+    const [bx, by, bz] = toBoardLocal(px, py, pz);
+    const hNorm = clamp((by - 0.05) / 0.62, 0, 1);
+    const bakeGrad = smoothstep(0.05, 0.82, hNorm + (n3 - 0.5) * 0.24);
+    ar = mix(0.64, 0.26, bakeGrad);
+    ag = mix(0.34, 0.095, bakeGrad);
+    ab = mix(0.095, 0.025, bakeGrad);
+
+    // Extra caramelized dark crispy crust right along the flared artisan ear ridge!
+    const sx = bx + 0.22;
+    const sy = by - 0.485;
+    const slashU = sx * 0.80 + sy * 0.60;
+    const slashV = -sx * 0.60 + sy * 0.80;
+    const slashCurve = slashV - 0.065 * Math.sin(slashU * 4.5);
+    const earChar =
+      Math.exp(-Math.pow((slashCurve - 0.085) / 0.048, 2)) *
+      smoothstep(0.42, 0.24, Math.abs(slashU)) *
+      smoothstep(0.02, 0.22, bz);
+    ar = mix(ar, 0.12, earChar * 0.78);
+    ag = mix(ag, 0.042, earChar * 0.78);
+    ab = mix(ab, 0.015, earChar * 0.78);
+
+    // Subtle dark baked blisters
+    const blister = smoothstep(0.66, 0.82, nFine);
+    ar *= 1.0 - blister * 0.35;
+    ag *= 1.0 - blister * 0.42;
+    ab *= 1.0 - blister * 0.45;
+    rough = 0.55;
+    specAmt = 0.22;
+
+    // Distinct artisan banneton concentric flour rings (curving & warping with the sag!)
+    const ringDist = Math.hypot((bx + 0.18) * 0.9, (by - 0.15) * 1.05 + bz * 0.35) * 28.0 + n3 * 3.8;
+    const rings = smoothstep(0.28, 0.82, Math.sin(ringDist) * 0.5 + 0.5);
+    const notOnEar = 1.0 - earChar * 0.9;
+    const flourCrust =
+      smoothstep(-0.05, 0.65, ny * 0.7 + nz * 0.45) *
+      (rings * 0.58 + smoothstep(0.44, 0.74, n3) * 0.45) *
+      notOnEar;
+    flourAmt = clamp(flourCrust * 0.72, 0, 0.74);
+  } else if (mat === MAT_LOAF_CRUMB) {
+    // Warm golden-cream open artisan sourdough crumb inside the diagonal score slash!
+    const pore = smoothstep(0.32, 0.66, nFine);
+    const deepPore = smoothstep(0.68, 0.84, fbm3(px * 26, py * 26, pz * 26));
+    ar = mix(0.92, 0.68, pore) * (1.0 - deepPore * 0.32);
+    ag = mix(0.72, 0.44, pore) * (1.0 - deepPore * 0.36);
+    ab = mix(0.36, 0.18, pore) * (1.0 - deepPore * 0.40);
+    rough = 0.88;
+    specAmt = 0.06;
+  } else if (mat === MAT_FLOUR_MOUND) {
+    ar = 0.97;
+    ag = 0.95;
+    ab = 0.91;
     rough = 0.94;
     specAmt = 0.04;
   } else if (mat === MAT_FLOUR_BAG) {
-    // Kraft/cream paper flour bag with a warm vintage red/navy printed stripe band
-    const band = smoothstep(0.08, 0.04, Math.abs(px + 1.46));
-    ar = mix(0.86, 0.74, band);
-    ag = mix(0.78, 0.26, band);
-    ab = mix(0.64, 0.20, band);
-    rough = 0.85;
-    specAmt = 0.06;
-    flourAmt = clamp(smoothstep(0.2, 0.8, ny) * 0.55 + smoothstep(-1.25, -1.05, px) * 0.7, 0, 0.85);
+    // Authentic tan kraft paper flour sack with bold vintage red/navy printed label band!
+    const bx0 = px - BAG_X;
+    const bz0 = pz - BAG_Z;
+    const lx = bx0 * BAG_COS - bz0 * BAG_SIN;
+    const lz = bx0 * BAG_SIN + bz0 * BAG_COS;
+    const paperGrain = 0.92 + 0.16 * nFine;
+    ar = 0.72 * paperGrain;
+    ag = 0.56 * paperGrain;
+    ab = 0.38 * paperGrain;
+
+    // Bold vintage crimson-red center label band + cream inner stripe + navy accent
+    const redBand = smoothstep(0.115, 0.095, Math.abs(lx + 0.02));
+    const creamInner = smoothstep(0.068, 0.054, Math.abs(lx + 0.02));
+    const emblem = smoothstep(0.055, 0.042, Math.hypot(lx + 0.02, (py - BAG_Y - 0.03) * 1.1));
+    ar = mix(ar, 0.66, redBand);
+    ag = mix(ag, 0.16, redBand);
+    ab = mix(ab, 0.13, redBand);
+    ar = mix(ar, 0.90, creamInner);
+    ag = mix(ag, 0.84, creamInner);
+    ab = mix(ab, 0.72, creamInner);
+    ar = mix(ar, 0.16, emblem * smoothstep(0.05, 0.15, lz));
+    ag = mix(ag, 0.28, emblem * smoothstep(0.05, 0.15, lz));
+    ab = mix(ab, 0.42, emblem * smoothstep(0.05, 0.15, lz));
+
+    rough = 0.86;
+    specAmt = 0.05;
+    // Heavy flour dusting around the open right mouth & top creases
+    flourAmt = clamp(
+      smoothstep(0.08, 0.34, lx) * 0.85 + smoothstep(0.3, 0.85, ny) * smoothstep(0.35, 0.68, n3) * 0.55,
+      0,
+      0.88,
+    );
   } else if (mat === MAT_BOWL) {
-    // Warm glazed cream/terracotta ceramic bowl
-    ar = 0.86;
-    ag = 0.52;
-    ab = 0.34;
+    // Rich warm glazed terracotta ceramic
+    ar = 0.76;
+    ag = 0.34;
+    ab = 0.20;
+    rough = 0.20;
+    specAmt = 0.65;
+    flourAmt = clamp(smoothstep(0.4, 0.9, ny) * smoothstep(0.45, 0.74, n3) * 0.42, 0, 0.5);
+  } else if (mat === MAT_COPPER) {
+    ar = 0.80;
+    ag = 0.42;
+    ab = 0.22;
     rough = 0.22;
-    specAmt = 0.62;
-    flourAmt = clamp(smoothstep(0.4, 0.9, ny) * smoothstep(0.48, 0.76, n3) * 0.45, 0, 0.5);
+    specAmt = 0.88;
+    metallic = 0.82;
+  } else if (mat === MAT_HERB) {
+    ar = 0.22;
+    ag = 0.42;
+    ab = 0.20;
+    rough = 0.75;
+    specAmt = 0.10;
   } else if (mat === MAT_WOOD_PROP) {
     const g2 = fbm2(px * 6, py * 6 + pz * 6);
-    ar = 0.62 * (0.85 + 0.25 * g2);
-    ag = 0.40 * (0.85 + 0.25 * g2);
-    ab = 0.20 * (0.85 + 0.25 * g2);
-    rough = 0.50;
-    specAmt = 0.22;
-    flourAmt = clamp(smoothstep(0.25, 0.85, ny) * smoothstep(0.35, 0.68, n3) * 0.55, 0, 0.65);
+    ar = 0.46 * (0.82 + 0.30 * g2);
+    ag = 0.26 * (0.82 + 0.30 * g2);
+    ab = 0.12 * (0.82 + 0.30 * g2);
+    rough = 0.46;
+    specAmt = 0.24;
+    flourAmt = clamp(smoothstep(0.25, 0.85, ny) * smoothstep(0.32, 0.65, n3) * 0.58, 0, 0.68);
   } else if (mat === MAT_WALL) {
-    // Cozy warm animated-feature kitchen back wall!
-    // Left side: sunlit frosted kitchen window casting warm golden glow!
-    const winX = px + 1.45;
-    const winY = py - 2.05;
-    const inWin = Math.abs(winX) < 0.95 && Math.abs(winY) < 0.95;
-    const mullionV = Math.abs(winX) < 0.055;
-    const mullionH = Math.abs(winY) < 0.055;
+    // Rich, cozy animated-feature kitchen wall with sunlit left window!
+    // Darker warm sage-olive / honey-glazed tiles give gorgeous contrast behind bright flour & robot!
+    const winX = px + 1.25;
+    const winY = py - 2.18;
+    const inWin = Math.abs(winX) < 0.82 && Math.abs(winY) < 0.88;
+    const mullionV = Math.abs(winX) < 0.048;
+    const mullionH = Math.abs(winY) < 0.048;
     const frame =
-      Math.abs(winX) < 1.06 &&
-      Math.abs(winY) < 1.06 &&
+      Math.abs(winX) < 0.94 &&
+      Math.abs(winY) < 1.00 &&
       (!inWin || mullionV || mullionH);
 
     if (inWin && !mullionV && !mullionH) {
-      // Bright warm morning sunlight glowing through window pane
-      const sunGrad = clamp(1.0 - Math.hypot(winX + 0.15, winY - 0.15) * 0.45, 0.55, 1.0);
-      return [1.45 * sunGrad, 1.18 * sunGrad, 0.78 * sunGrad];
+      // Luminous warm morning sunlight glowing through kitchen window
+      const sunGrad = clamp(1.0 - Math.hypot(winX + 0.12, winY - 0.12) * 0.38, 0.65, 1.0);
+      return [1.65 * sunGrad, 1.28 * sunGrad, 0.76 * sunGrad];
     } else if (frame) {
-      ar = 0.78;
-      ag = 0.68;
-      ab = 0.56;
-      rough = 0.6;
-      specAmt = 0.1;
-    } else if (py < 1.35) {
-      // Warm cream ceramic subway backsplash tiles (softly shaded)
-      const tx = px * 2.2 + (Math.floor(py * 4.4) % 2) * 0.5;
-      const ty = py * 4.4;
-      const fx = Math.abs(((tx % 1) + 1) % 1 - 0.5);
-      const fy = Math.abs(((ty % 1) + 1) % 1 - 0.5);
+      ar = 0.46;
+      ag = 0.34;
+      ab = 0.24;
+      rough = 0.55;
+      specAmt = 0.14;
+    } else if (py < 1.28) {
+      // Cozy warm honey-cream glazed backsplash tiles (softly shaded so robot silhouette pops!)
+      const tx = px * 2.4 + (Math.floor(py * 4.8) % 2) * 0.5;
+      const ty = py * 4.8;
+      const fx = Math.abs((((tx % 1) + 1) % 1) - 0.5);
+      const fy = Math.abs((((ty % 1) + 1) % 1) - 0.5);
       const grout = smoothstep(0.45, 0.485, Math.max(fx, fy));
-      const tileTint = 0.96 + 0.05 * hash3(Math.floor(tx), Math.floor(ty), 1);
-      ar = mix(0.84 * tileTint, 0.68, grout);
-      ag = mix(0.75 * tileTint, 0.60, grout);
-      ab = mix(0.62 * tileTint, 0.50, grout);
-      rough = 0.35;
-      specAmt = 0.22;
+      const tileTint = 0.94 + 0.08 * hash3(Math.floor(tx), Math.floor(ty), 1);
+      // Warm vignette across back wall (brightest near window, cozier & deeper on right)
+      const wallSun = 0.62 + 0.50 * Math.exp(-Math.pow((px + 0.85) * 0.55, 2));
+      ar = mix(0.56 * tileTint, 0.38, grout) * wallSun;
+      ag = mix(0.45 * tileTint, 0.31, grout) * wallSun;
+      ab = mix(0.34 * tileTint, 0.24, grout) * wallSun;
+      rough = 0.32;
+      specAmt = 0.24;
     } else {
-      // Warm cozy sunlit plaster wall (soft apricot-cream / warm sage transition)
-      const wallGlow = Math.exp(-Math.pow(Math.hypot(px + 0.5, py - 2.1), 2) * 0.16);
-      ar = mix(0.62, 0.86, wallGlow);
-      ag = mix(0.50, 0.68, wallGlow);
-      ab = mix(0.39, 0.48, wallGlow);
+      // Rich cozy warm sage-terracotta kitchen plaster wall lit softly from left window!
+      const wallSun = Math.exp(-Math.pow(Math.hypot((px + 0.85) * 0.58, (py - 2.1) * 0.62), 2));
+      ar = mix(0.24, 0.58, wallSun);
+      ag = mix(0.26, 0.48, wallSun);
+      ab = mix(0.22, 0.33, wallSun);
       rough = 0.88;
       specAmt = 0.04;
     }
   }
 
-  // Blend powdery white flour onto surface albedo & roughness
+  // Blend powdery white flour onto surface
   if (flourAmt > 0.001) {
-    ar = mix(ar, 0.96, flourAmt);
-    ag = mix(ag, 0.94, flourAmt);
-    ab = mix(ab, 0.90, flourAmt);
+    ar = mix(ar, 0.97, flourAmt);
+    ag = mix(ag, 0.95, flourAmt);
+    ab = mix(ab, 0.91, flourAmt);
     rough = mix(rough, 0.93, flourAmt);
-    specAmt *= 1.0 - flourAmt * 0.85;
+    specAmt *= 1.0 - flourAmt * 0.86;
     metallic *= 1.0 - flourAmt;
   }
 
-  // --- Physically-Inspired Warm Pixar Lighting ---
-  const ao = mat === MAT_WALL ? 0.92 : calcAO(px, py, pz, nx, ny, nz, cR, cL, cP);
+  // --- Physically-Inspired Warm Feature Film Lighting ---
+  const ao = mat === MAT_WALL ? 0.90 : calcAO(px, py, pz, nx, ny, nz, cR, cL, cP);
 
-  // 1. Key Light (warm golden morning sun from upper-left-front)
+  // 1. Key Light (warm golden morning sun from upper-left window)
   const ndl = Math.max(0, nx * KEY_X + ny * KEY_Y + nz * KEY_Z);
   let shadow = 1.0;
   if (ndl > 0.005 && mat !== MAT_WALL) {
@@ -1238,95 +1311,87 @@ function shadeHit(
       KEY_X,
       KEY_Y,
       KEY_Z,
-      3.5,
-      7.5,
+      3.4,
+      7.2,
     );
   }
-  const keyInt = ndl * shadow;
+  // Give the white chef hat & apron a touch of soft wrap bounce so they never look muddy in board shadow
+  const softShadow = mat === MAT_CHEF_HAT ? mix(0.45, 1.0, shadow) : shadow;
+  const keyInt = ndl * softShadow;
 
-  // Wrap/Subsurface warm glow for sourdough loaf & flour & apron!
+  // Warm subsurface/wrap glow on sourdough, flour, chef hat & apron
   let sss = 0.0;
-  if (mat === MAT_LOAF_CRUST || mat === MAT_LOAF_CRUMB || mat === MAT_FLOUR_MOUND || mat === MAT_APRON) {
+  if (
+    mat === MAT_LOAF_CRUST ||
+    mat === MAT_LOAF_CRUMB ||
+    mat === MAT_FLOUR_MOUND ||
+    mat === MAT_APRON ||
+    mat === MAT_CHEF_HAT
+  ) {
     const wrap = clamp((nx * KEY_X + ny * KEY_Y + nz * KEY_Z + 0.45) / 1.45, 0, 1);
-    sss = wrap * (0.35 + 0.65 * shadow) * 0.28;
+    sss = wrap * (0.35 + 0.65 * softShadow) * 0.28;
   }
 
-  // Blinn-Phong specular for key light
+  // Blinn-Phong specular highlight
   const hx = KEY_X + vx;
   const hy = KEY_Y + vy;
   const hz = KEY_Z + vz;
   const hLen = Math.hypot(hx, hy, hz) || 1;
   const ndh = Math.max(0, (nx * hx + ny * hy + nz * hz) / hLen);
-  const shininess = mix(110, 6, rough * rough);
-  const spec = Math.pow(ndh, shininess) * specAmt * shadow * (0.4 + 0.6 * ndl);
+  const shininess = mix(115, 7, rough * rough);
+  const spec = Math.pow(ndh, shininess) * specAmt * softShadow * (0.4 + 0.6 * ndl);
 
-  // 2. Warm Back/Rim Light (separates robot & loaf silhouette cleanly from kitchen!)
+  // 2. Warm Golden Rim Light (separates robot, chef hat & lopsided loaf dramatically from background!)
   const ndv = Math.max(0, nx * vx + ny * vy + nz * vz);
-  const fresnel = Math.pow(1.0 - ndv, 3.2);
-  const rimAlign = clamp(nx * RIM_X + ny * RIM_Y + nz * RIM_Z + 0.35, 0, 1);
-  const rim = fresnel * rimAlign * (mat === MAT_WALL ? 0.0 : 0.72) * ao;
+  const fresnel = Math.pow(1.0 - ndv, 2.9);
+  const rimAlign = clamp(nx * RIM_X + ny * RIM_Y + nz * RIM_Z + 0.42, 0, 1);
+  const rim = fresnel * rimAlign * (mat === MAT_WALL ? 0.0 : 0.88) * ao;
 
-  // 3. Soft Cool-Lavender Fill Light from right/sky (classic warm-key / cool-fill contrast!)
+  // 3. Soft Cool-Periwinkle Fill Light from right/ambient (classic Pixar warm/cool depth!)
   const fillNdl = clamp(nx * 0.65 + ny * 0.45 + nz * 0.55, 0, 1);
 
   // 4. Warm Wood Counter Bounce Light from below
   const bounce = clamp(-ny * 0.65 + 0.35, 0, 1) * smoothstep(2.4, 0.0, py) * 0.34;
 
-  // 5. Specular reflection on glossy enamel/visor/brass
   const specTintR = mix(1.0, ar, metallic);
-  const specTintG = mix(0.95, ag, metallic);
-  const specTintB = mix(0.84, ab, metallic);
+  const specTintG = mix(0.94, ag, metallic);
+  const specTintB = mix(0.82, ab, metallic);
 
-  // Combine diffuse + bounce + fill + SSS
   const diffR =
-    ar *
-    (keyInt * 1.48 +
-      fillNdl * 0.24 * ao +
-      bounce * 0.72 * ao +
-      0.16 * ao);
+    ar * (keyInt * 1.58 + fillNdl * 0.20 * ao + bounce * 0.65 * ao + 0.14 * ao);
   const diffG =
-    ag *
-    (keyInt * 1.24 +
-      fillNdl * 0.28 * ao +
-      bounce * 0.44 * ao +
-      0.14 * ao);
+    ag * (keyInt * 1.28 + fillNdl * 0.26 * ao + bounce * 0.38 * ao + 0.13 * ao);
   const diffB =
-    ab *
-    (keyInt * 0.92 +
-      fillNdl * 0.38 * ao +
-      bounce * 0.22 * ao +
-      0.14 * ao);
+    ab * (keyInt * 0.90 + fillNdl * 0.38 * ao + bounce * 0.18 * ao + 0.15 * ao);
 
-  let colR = diffR + sss * 0.85 * ar + spec * 1.45 * specTintR + rim * 1.15;
-  let colG = diffG + sss * 0.52 * ag + spec * 1.25 * specTintG + rim * 0.88;
-  let colB = diffB + sss * 0.24 * ab + spec * 0.92 * specTintB + rim * 0.48;
+  let colR = diffR + sss * 0.88 * ar + spec * 1.50 * specTintR + rim * 1.35;
+  let colG = diffG + sss * 0.54 * ag + spec * 1.28 * specTintG + rim * 1.00;
+  let colB = diffB + sss * 0.24 * ab + spec * 0.90 * specTintB + rim * 0.48;
 
-  // Add face emissive light
   colR += emitR;
   colG += emitG;
   colB += emitB;
 
-  // Subtle warm atmospheric depth haze toward the kitchen wall (separates foreground from background!)
-  if (mat === MAT_WALL || pz < -1.5) {
-    const haze = smoothstep(-0.8, -2.25, pz) * 0.30;
-    colR = mix(colR, 0.76, haze);
-    colG = mix(colG, 0.58, haze);
-    colB = mix(colB, 0.40, haze);
+  // Subtle warm atmospheric depth separation toward the far wall (rich, NOT washed out!)
+  if (mat === MAT_WALL || pz < -1.45) {
+    const haze = smoothstep(-0.9, -2.15, pz) * 0.16;
+    colR = mix(colR, 0.52, haze);
+    colG = mix(colG, 0.39, haze);
+    colB = mix(colB, 0.26, haze);
   }
 
   return [colR, colG, colB];
 }
 
-// --- Primary Raymarch ---
-const CAM_X = 0.0;
-const CAM_Y = 1.48;
-const CAM_Z = 5.25;
-const TARGET_X = 0.0;
-const TARGET_Y = 1.46;
-const TARGET_Z = 0.12;
-const FOCAL = 1.62;
+// --- Heroic Pixar Camera Setup (Zoomed-in so robot + loaf own ~72% of frame height!) ---
+const CAM_X = 0.02;
+const CAM_Y = 1.44;
+const CAM_Z = 4.32;
+const TARGET_X = 0.02;
+const TARGET_Y = 1.44;
+const TARGET_Z = 0.15;
+const FOCAL = 2.28;
 
-// Build camera basis
 const fwdLen = Math.hypot(TARGET_X - CAM_X, TARGET_Y - CAM_Y, TARGET_Z - CAM_Z);
 const FWD_X = (TARGET_X - CAM_X) / fwdLen;
 const FWD_Y = (TARGET_Y - CAM_Y) / fwdLen;
@@ -1355,17 +1420,15 @@ function traceRay(u: number, v: number, out: TraceResult): void {
   const dy = ry / rLen;
   const dz = rz / rLen;
 
-  // Coarse bounding sphere checks for each scene group
-  const checkRobot = raySphereHit(CAM_X, CAM_Y, CAM_Z, dx, dy, dz, ROB_X, 1.15, ROB_Z, 1.38);
-  const checkLoaf = raySphereHit(CAM_X, CAM_Y, CAM_Z, dx, dy, dz, BOARD_CX, BOARD_CY + 0.32, BOARD_CZ, 1.35);
-  const checkProps = raySphereHit(CAM_X, CAM_Y, CAM_Z, dx, dy, dz, 0.0, 0.32, 0.45, 2.35);
+  const checkRobot = raySphereHit(CAM_X, CAM_Y, CAM_Z, dx, dy, dz, ROB_X, 1.15, ROB_Z, 1.36);
+  const checkLoaf = raySphereHit(CAM_X, CAM_Y, CAM_Z, dx, dy, dz, BOARD_CX, BOARD_CY + 0.34, BOARD_CZ, 1.38);
+  const checkProps = raySphereHit(CAM_X, CAM_Y, CAM_Z, dx, dy, dz, 0.0, 0.28, 0.42, 2.05);
 
-  let t = 1.8;
-  const maxT = 10.5;
+  let t = 1.4;
+  const maxT = 9.5;
   let hitMat = 0;
 
   if (!checkRobot && !checkLoaf && !checkProps) {
-    // Fast analytical intersection with counter (y=0) and back wall (z=-2.25)
     let tHit = maxT;
     if (dy < -1e-4) {
       const tc = -CAM_Y / dy;
@@ -1375,15 +1438,14 @@ function traceRay(u: number, v: number, out: TraceResult): void {
       }
     }
     if (dz < -1e-4) {
-      const tw = (-2.25 - CAM_Z) / dz;
+      const tw = (-2.15 - CAM_Z) / dz;
       if (tw > 0 && tw < tHit) {
         tHit = tw;
         hitMat = MAT_WALL;
       }
     }
-    // Check shelf region if near back wall
-    if (hitMat === MAT_WALL && CAM_Y + dy * tHit > 2.2) {
-      t = Math.max(1.8, (-1.45 - CAM_Z) / dz);
+    if (hitMat === MAT_WALL && CAM_Y + dy * tHit > 1.72 && CAM_X + dx * tHit > 0.15) {
+      t = Math.max(1.4, (-1.45 - CAM_Z) / dz);
       hitMat = 0;
     } else {
       t = tHit;
@@ -1391,7 +1453,7 @@ function traceRay(u: number, v: number, out: TraceResult): void {
   }
 
   if (hitMat === 0) {
-    for (let i = 0; i < 82; i++) {
+    for (let i = 0; i < 76; i++) {
       const px = CAM_X + dx * t;
       const py = CAM_Y + dy * t;
       const pz = CAM_Z + dz * t;
@@ -1406,9 +1468,9 @@ function traceRay(u: number, v: number, out: TraceResult): void {
   }
 
   if (hitMat === 0) {
-    out.r = 0.72;
-    out.g = 0.56;
-    out.b = 0.38;
+    out.r = 0.45;
+    out.g = 0.36;
+    out.b = 0.26;
     out.t = maxT;
     out.mat = 0;
     return;
@@ -1425,7 +1487,7 @@ function traceRay(u: number, v: number, out: TraceResult): void {
     nx = 0;
     ny = 1;
     nz = 0;
-  } else if (hitMat === MAT_WALL && pz < -2.23) {
+  } else if (hitMat === MAT_WALL && pz < -2.13) {
     nx = 0;
     ny = 0;
     nz = 1;
@@ -1441,18 +1503,17 @@ function traceRay(u: number, v: number, out: TraceResult): void {
   out.mat = hitMat;
 }
 
-// --- Post-Processing: Volumetric Flour Clouds, Sunbeams, Steam, Soft Bokeh & Filmic Tone Mapping ---
+// --- Post-Processing: Depth-of-Field, Sunlit Flour Cloud Puffs, God-Ray, Steam & ACES Filmic ---
 interface Puff {
   x: number;
   y: number;
   rx: number;
   ry: number;
   alpha: number;
-  depthMax: number; // only appears in front of surfaces deeper than this (or everywhere if 0)
+  depthMax: number;
   warmth: number;
 }
 
-// Deterministic seeded PRNG for flour motes & bokeh
 function makeRng(seed: number): () => number {
   let s = seed >>> 0;
   return () => {
@@ -1468,20 +1529,17 @@ function applyAtmosphereAndTonemap(
   depthBuf: Float32Array,
   matBuf: Uint8Array,
 ): Uint8Array {
-  // 1. Soft depth-of-field blur on the background wall/shelf ONLY (depth > 6.5)
-  // This makes the warm cozy kitchen look genuinely like a 3D animated feature lens
-  // and keeps the robot & sourdough silhouette 100% razor-sharp!
+  // 1. Creamy animated-feature Depth-of-Field blur on the background wall & shelf ONLY (depth > 5.4)
   const bgR = new Float32Array(WIDTH * HEIGHT);
   const bgG = new Float32Array(WIDTH * HEIGHT);
   const bgB = new Float32Array(WIDTH * HEIGHT);
 
-  // Separable box-approx Gaussian blur on background pixels only (radius 8)
-  const rad = 8;
+  const rad = 10;
   for (let y = 0; y < HEIGHT; y++) {
     const row = y * WIDTH;
     for (let x = 0; x < WIDTH; x++) {
       const idx = row + x;
-      if (depthBuf[idx] < 6.4) {
+      if (depthBuf[idx] < 5.3) {
         bgR[idx] = hdrR[idx];
         bgG[idx] = hdrG[idx];
         bgB[idx] = hdrB[idx];
@@ -1494,7 +1552,7 @@ function applyAtmosphereAndTonemap(
       for (let dx = -rad; dx <= rad; dx += 2) {
         const xx = clamp(x + dx, 0, WIDTH - 1);
         const j = row + xx;
-        if (depthBuf[j] >= 6.4) {
+        if (depthBuf[j] >= 5.3) {
           sr += hdrR[j];
           sg += hdrG[j];
           sb += hdrB[j];
@@ -1509,7 +1567,7 @@ function applyAtmosphereAndTonemap(
   for (let x = 0; x < WIDTH; x++) {
     for (let y = 0; y < HEIGHT; y++) {
       const idx = y * WIDTH + x;
-      if (depthBuf[idx] < 6.4) continue;
+      if (depthBuf[idx] < 5.3) continue;
       let sr = 0;
       let sg = 0;
       let sb = 0;
@@ -1517,7 +1575,7 @@ function applyAtmosphereAndTonemap(
       for (let dy = -rad; dy <= rad; dy += 2) {
         const yy = clamp(y + dy, 0, HEIGHT - 1);
         const j = yy * WIDTH + x;
-        if (depthBuf[j] >= 6.4) {
+        if (depthBuf[j] >= 5.3) {
           sr += bgR[j];
           sg += bgG[j];
           sb += bgB[j];
@@ -1532,52 +1590,51 @@ function applyAtmosphereAndTonemap(
     }
   }
 
-  // 2. Define Volumetric Flour Cloud Puffs (billowing behind/around robot & rising from spilled bag!)
-  // Normalized screen coords: u in [-1, 1], v in [-1, 1] (v=+1 is top)
+  // 2. Sculpted Billowing Flour Cloud Puffs (curling up from spilled flour sack & haloing robot silhouette!)
   const puffs: Puff[] = [
-    // Luminous flour cloud halo right behind robot & loaf (helps silhouette clarity + comedy!)
-    { x: -0.34, y: -0.18, rx: 0.42, ry: 0.30, alpha: 0.32, depthMax: 5.15, warmth: 0.9 },
-    { x: -0.58, y: -0.36, rx: 0.34, ry: 0.24, alpha: 0.38, depthMax: 4.5, warmth: 0.85 },
-    { x: -0.14, y: -0.05, rx: 0.38, ry: 0.28, alpha: 0.22, depthMax: 5.3, warmth: 0.95 },
-    { x: 0.24, y: -0.12, rx: 0.36, ry: 0.24, alpha: 0.20, depthMax: 5.3, warmth: 0.85 },
-    // Delicate foreground flour puffs drifting near the spilled sack & robot's left arm
-    { x: -0.48, y: -0.42, rx: 0.22, ry: 0.15, alpha: 0.24, depthMax: 0.0, warmth: 0.9 },
-    { x: -0.28, y: -0.30, rx: 0.16, ry: 0.12, alpha: 0.13, depthMax: 0.0, warmth: 0.9 },
-    { x: 0.36, y: 0.12, rx: 0.18, ry: 0.13, alpha: 0.11, depthMax: 0.0, warmth: 0.95 },
+    // Luminous backlit flour clouds right behind robot's waist & arms (makes teal robot & red apron POP!)
+    { x: -0.44, y: -0.34, rx: 0.36, ry: 0.24, alpha: 0.56, depthMax: 4.15, warmth: 1.0 },
+    { x: -0.62, y: -0.46, rx: 0.32, ry: 0.22, alpha: 0.54, depthMax: 3.7, warmth: 0.96 },
+    { x: -0.22, y: -0.14, rx: 0.38, ry: 0.28, alpha: 0.42, depthMax: 4.3, warmth: 1.0 },
+    { x: 0.24, y: -0.18, rx: 0.36, ry: 0.24, alpha: 0.34, depthMax: 4.3, warmth: 0.94 },
+    { x: 0.04, y: 0.14, rx: 0.42, ry: 0.26, alpha: 0.24, depthMax: 4.4, warmth: 1.0 },
+    // Soft foreground wisps drifting in front of the spilled bag & lower edges (never obscuring robot's face!)
+    { x: -0.48, y: -0.52, rx: 0.24, ry: 0.14, alpha: 0.34, depthMax: 0.0, warmth: 0.98 },
+    { x: -0.34, y: -0.38, rx: 0.16, ry: 0.11, alpha: 0.22, depthMax: 0.0, warmth: 0.98 },
+    { x: 0.44, y: 0.02, rx: 0.17, ry: 0.12, alpha: 0.18, depthMax: 0.0, warmth: 0.95 },
   ];
 
-  // 3. Deterministic floating flour dust motes & warm window bokeh
-  const rng = makeRng(20261215);
+  const rng = makeRng(20261216);
   const motes: { x: number; y: number; r: number; bright: number; fg: boolean }[] = [];
-  for (let i = 0; i < 165; i++) {
+  for (let i = 0; i < 150; i++) {
     const x = (rng() * 2 - 1) * 0.96;
     const y = (rng() * 2 - 1) * 0.92;
-    const r = 0.0022 + rng() * 0.0075;
-    const bright = 0.28 + rng() * 0.65;
-    const fg = rng() < 0.45;
+    const r = 0.002 + rng() * 0.007;
+    const bright = 0.32 + rng() * 0.65;
+    const fg = rng() < 0.48;
+    // Keep foreground motes away from right over the robot's eyes
+    if (fg && Math.abs(x + 0.04) < 0.24 && Math.abs(y - 0.02) < 0.18) continue;
     motes.push({ x, y, r, bright, fg });
   }
 
-  // Soft warm bokeh orbs in upper-left sunlit background
   const bokehs: { x: number; y: number; r: number; a: number }[] = [];
-  for (let i = 0; i < 14; i++) {
+  for (let i = 0; i < 12; i++) {
     bokehs.push({
-      x: -0.88 + rng() * 1.1,
-      y: 0.15 + rng() * 0.78,
-      r: 0.035 + rng() * 0.055,
-      a: 0.06 + rng() * 0.11,
+      x: -0.88 + rng() * 0.95,
+      y: 0.18 + rng() * 0.75,
+      r: 0.038 + rng() * 0.055,
+      a: 0.08 + rng() * 0.12,
     });
   }
 
-  // Apply atmospheric layers + ACES Filmic Tone Mapping + Gamma -> 8-bit RGB
   const rgb = new Uint8Array(WIDTH * HEIGHT * 3);
 
   for (let py = 0; py < HEIGHT; py++) {
-    const v = 1.0 - ((py + 0.5) / HEIGHT) * 2.0; // +1 top, -1 bottom
+    const v = 1.0 - ((py + 0.5) / HEIGHT) * 2.0;
     const row = py * WIDTH;
 
     for (let px = 0; px < WIDTH; px++) {
-      const u = ((px + 0.5) / WIDTH) * 2.0 - 1.0; // -1 left, +1 right
+      const u = ((px + 0.5) / WIDTH) * 2.0 - 1.0;
       const idx = row + px;
 
       let r = hdrR[idx];
@@ -1585,32 +1642,32 @@ function applyAtmosphereAndTonemap(
       let b = hdrB[idx];
       const depth = depthBuf[idx];
 
-      // A. Warm diagonal morning sunbeams streaming from left window across robot & loaf!
-      const beamCoord = u * 0.55 + v * 0.83; // diagonal axis
-      const beamMain = Math.exp(-Math.pow((beamCoord - 0.16) / 0.46, 2));
-      const beamSub1 = Math.exp(-Math.pow((beamCoord - 0.36) / 0.16, 2)) * 0.45;
-      const beamSub2 = Math.exp(-Math.pow((beamCoord + 0.06) / 0.18, 2)) * 0.35;
-      const beamFalloff = smoothstep(0.95, -0.95, u) * smoothstep(-0.85, 0.65, v);
-      const beamVal = (beamMain * 0.55 + beamSub1 + beamSub2) * beamFalloff * 0.16;
-      r += beamVal * 1.15;
-      g += beamVal * 0.86;
-      b += beamVal * 0.44;
+      // A. Rich warm golden diagonal morning sunbeam streaming from the left window!
+      const beamCoord = u * 0.58 + v * 0.81;
+      const beamMain = Math.exp(-Math.pow((beamCoord - 0.06) / 0.42, 2));
+      const beamRay1 = Math.exp(-Math.pow((beamCoord - 0.24) / 0.13, 2)) * 0.52;
+      const beamRay2 = Math.exp(-Math.pow((beamCoord + 0.14) / 0.14, 2)) * 0.42;
+      const beamFalloff = smoothstep(0.95, -0.92, u) * smoothstep(-0.88, 0.72, v);
+      const beamVal = (beamMain * 0.55 + beamRay1 + beamRay2) * beamFalloff * 0.22;
+      r += beamVal * 1.25;
+      g += beamVal * 0.88;
+      b += beamVal * 0.38;
 
-      // B. Background bokeh orbs (strictly behind foreground subjects!)
-      if (depth > 6.3) {
+      // B. Soft warm golden bokeh orbs strictly in the background
+      if (depth > 5.2) {
         for (let k = 0; k < bokehs.length; k++) {
           const bk = bokehs[k];
           const d = Math.hypot(u - bk.x, v - bk.y);
           if (d < bk.r) {
-            const soft = smoothstep(bk.r, bk.r * 0.65, d) * bk.a;
-            r += soft * 1.25;
-            g += soft * 0.98;
-            b += soft * 0.58;
+            const soft = smoothstep(bk.r, bk.r * 0.62, d) * bk.a;
+            r += soft * 1.30;
+            g += soft * 0.96;
+            b += soft * 0.48;
           }
         }
       }
 
-      // C. Volumetric billowing flour clouds (using smooth FBM modulation)
+      // C. Billowing sunlit volumetric flour clouds!
       for (let k = 0; k < puffs.length; k++) {
         const pf = puffs[k];
         if (pf.depthMax > 0 && depth < pf.depthMax) continue;
@@ -1619,57 +1676,54 @@ function applyAtmosphereAndTonemap(
         const r2 = du * du + dv * dv;
         if (r2 < 1.0) {
           const baseFall = (1.0 - r2) * (1.0 - r2);
-          const puffN = 0.65 + 0.55 * fbm2(u * 4.5 + k * 3.1, v * 4.5 - k * 2.3);
-          const a = clamp(baseFall * puffN * pf.alpha, 0, 0.55);
-          const pr = 1.02 * pf.warmth;
-          const pg = 0.96 * pf.warmth;
-          const pb = 0.86 * pf.warmth;
+          const puffN = 0.48 + 0.72 * fbm2(u * 5.2 + k * 3.1, v * 5.2 - k * 2.3);
+          const a = clamp(baseFall * puffN * pf.alpha, 0, 0.72);
+          const pr = 1.10 * pf.warmth;
+          const pg = 1.02 * pf.warmth;
+          const pb = 0.89 * pf.warmth;
           r = mix(r, pr, a);
           g = mix(g, pg, a);
           b = mix(b, pb, a);
         }
       }
 
-      // D. Gentle warm steam wisps curling up above the fresh-baked sourdough loaf!
-      if (v > 0.36 && v < 0.88 && u > -0.35 && u < 0.45) {
+      // D. Warm fragrant steam wisps curling up above the freshly baked sourdough loaf!
+      if (v > 0.48 && v < 0.96 && u > -0.36 && u < 0.42) {
         for (let s = 0; s < 3; s++) {
-          const baseX = -0.14 + s * 0.18;
-          const sy = (v - 0.40) / 0.46;
+          const baseX = -0.14 + s * 0.17;
+          const sy = (v - 0.50) / 0.44;
           if (sy > 0 && sy < 1) {
-            const waveX = baseX + Math.sin(sy * 7.5 + s * 2.1) * 0.045;
-            const dSteam = Math.abs(u - waveX) / (0.025 + sy * 0.045);
+            const waveX = baseX + Math.sin(sy * 7.2 + s * 2.2) * 0.045;
+            const dSteam = Math.abs(u - waveX) / (0.022 + sy * 0.048);
             if (dSteam < 1.0) {
-              const stA =
-                (1.0 - dSteam * dSteam) *
-                Math.sin(sy * Math.PI) *
-                0.105;
-              r = mix(r, 1.05, stA);
-              g = mix(g, 0.98, stA);
+              const stA = (1.0 - dSteam * dSteam) * Math.sin(sy * Math.PI) * 0.16;
+              r = mix(r, 1.12, stA);
+              g = mix(g, 1.02, stA);
               b = mix(b, 0.88, stA);
             }
           }
         }
       }
 
-      // E. Subtle warm glow halo around robot's glowing visor eyes (bloom!)
-      if (matBuf[idx] === MAT_ROBOT_SCREEN || (Math.abs(u + 0.04) < 0.25 && Math.abs(v + 0.01) < 0.22)) {
-        const excess = Math.max(0, Math.max(r, g) - 0.95);
-        r += excess * 0.15;
+      // E. Gentle warm bloom on the glowing visor eyes
+      if (matBuf[idx] === MAT_ROBOT_SCREEN) {
+        const excess = Math.max(0, Math.max(r, g) - 0.90);
+        r += excess * 0.16;
         g += excess * 0.12;
-        b += excess * 0.05;
+        b += excess * 0.04;
       }
 
-      // F. Gentle warm cinematic vignette (keeps eye drawn straight to robot & loaf!)
-      const vigR = Math.hypot(u * 0.88, v * 0.88);
-      const vig = 1.0 - smoothstep(0.62, 1.38, vigR) * 0.30;
+      // F. Warm cinematic vignette (focuses viewer straight onto the robot + loaf!)
+      const vigR = Math.hypot(u * 0.86, v * 0.86);
+      const vig = 1.0 - smoothstep(0.56, 1.32, vigR) * 0.36;
       r *= vig;
       g *= vig;
       b *= vig;
 
-      // Slight warm film exposure lift
-      r *= 1.06;
-      g *= 1.04;
-      b *= 1.00;
+      // Balanced film exposure
+      r *= 1.05;
+      g *= 1.02;
+      b *= 0.97;
 
       // ACES Filmic Tone Mapping
       const tonemap = (x: number): number => {
@@ -1681,14 +1735,9 @@ function applyAtmosphereAndTonemap(
         return clamp((x * (a * x + bb)) / (x * (c * x + d) + e), 0, 1);
       };
 
-      let tr = tonemap(r);
-      let tg = tonemap(g);
-      let tb = tonemap(b);
-
-      // sRGB gamma encode
-      tr = Math.pow(tr, 1 / 2.2);
-      tg = Math.pow(tg, 1 / 2.2);
-      tb = Math.pow(tb, 1 / 2.2);
+      const tr = Math.pow(tonemap(r), 1 / 2.2);
+      const tg = Math.pow(tonemap(g), 1 / 2.2);
+      const tb = Math.pow(tonemap(b), 1 / 2.2);
 
       const o = idx * 3;
       rgb[o] = clamp(Math.round(tr * 255), 0, 255);
@@ -1697,11 +1746,11 @@ function applyAtmosphereAndTonemap(
     }
   }
 
-  // Stamp floating illuminated flour dust motes directly in sRGB space for crispness & speed
+  // Illuminated floating flour motes
   for (let i = 0; i < motes.length; i++) {
     const m = motes[i];
-    const cx = Math.round(((m.x + 1) * 0.5) * WIDTH);
-    const cy = Math.round(((1 - m.y) * 0.5) * HEIGHT);
+    const cx = Math.round((m.x + 1) * 0.5 * WIDTH);
+    const cy = Math.round((1 - m.y) * 0.5 * HEIGHT);
     const radPx = Math.max(1, Math.round(m.r * WIDTH * 0.5));
     for (let dy = -radPx; dy <= radPx; dy++) {
       const yy = cy + dy;
@@ -1712,13 +1761,12 @@ function applyAtmosphereAndTonemap(
         const dist = Math.hypot(dx, dy) / radPx;
         if (dist >= 1.0) continue;
         const idx = yy * WIDTH + xx;
-        // Keep background motes behind the robot/loaf
-        if (!m.fg && depthBuf[idx] < 5.6) continue;
-        const a = (1.0 - dist * dist) * m.bright * 0.65;
+        if (!m.fg && depthBuf[idx] < 4.5) continue;
+        const a = (1.0 - dist * dist) * m.bright * 0.72;
         const o = idx * 3;
         rgb[o] = clamp(Math.round(mix(rgb[o], 255, a)), 0, 255);
-        rgb[o + 1] = clamp(Math.round(mix(rgb[o + 1], 247, a)), 0, 255);
-        rgb[o + 2] = clamp(Math.round(mix(rgb[o + 2], 232, a)), 0, 255);
+        rgb[o + 1] = clamp(Math.round(mix(rgb[o + 1], 246, a)), 0, 255);
+        rgb[o + 2] = clamp(Math.round(mix(rgb[o + 2], 228, a)), 0, 255);
       }
     }
   }
@@ -1726,12 +1774,12 @@ function applyAtmosphereAndTonemap(
   return rgb;
 }
 
-// --- Pure Node Built-in PNG Encoder (with Paeth filter for compact <1 MiB file size) ---
+// --- Pure Node Built-in PNG Encoder (Paeth filter + deflate level 9) ---
 const CRC_TABLE = new Uint32Array(256);
 for (let n = 0; n < 256; n++) {
   let c = n;
   for (let k = 0; k < 8; k++) {
-    c = (c & 1) ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
   }
   CRC_TABLE[n] = c >>> 0;
 }
@@ -1771,7 +1819,7 @@ function encodePNG(width: number, height: number, rgb: Uint8Array): Buffer {
 
   for (let y = 0; y < height; y++) {
     const rowStart = y * (stride + 1);
-    raw[rowStart] = 4; // Paeth filter
+    raw[rowStart] = 4; // Paeth
     const srcRow = y * stride;
     const prevRow = (y - 1) * stride;
     for (let i = 0; i < stride; i++) {
@@ -1786,8 +1834,8 @@ function encodePNG(width: number, height: number, rgb: Uint8Array): Buffer {
   const ihdr = Buffer.allocUnsafe(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 2; // RGB
+  ihdr[8] = 8;
+  ihdr[9] = 2;
   ihdr[10] = 0;
   ihdr[11] = 0;
   ihdr[12] = 0;
@@ -1813,7 +1861,6 @@ function main(): void {
 
   const res: TraceResult = { r: 0, g: 0, b: 0, t: 0, mat: 0 };
 
-  // Pass 1: Primary 1024x1024 raymarch
   for (let py = 0; py < HEIGHT; py++) {
     const v = 1.0 - ((py + 0.5) / HEIGHT) * 2.0;
     const row = py * WIDTH;
@@ -1829,7 +1876,7 @@ function main(): void {
     }
   }
 
-  // Pass 2: Adaptive 4x supersampling on silhouette/material/face edges for film-smooth AA
+  // Adaptive 4x supersampling on silhouette/material/face edges
   const du = 2.0 / WIDTH;
   const dv = 2.0 / HEIGHT;
   const offsets: [number, number][] = [
@@ -1873,10 +1920,8 @@ function main(): void {
     }
   }
 
-  // Pass 3: Atmosphere, DoF, Volumetric Flour Clouds, Sunbeams & Filmic Tone Mapping
   const rgb = applyAtmosphereAndTonemap(hdrR, hdrG, hdrB, depthBuf, matBuf);
 
-  // Encode and write output PNG
   const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
   fs.mkdirSync(outDir, { recursive: true });
   const outPath = path.join(outDir, 'entry.png');
