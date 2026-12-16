@@ -1,0 +1,53 @@
+{
+  "format": "agent-fun/kit/v1",
+  "competition": "u-bryanphan-loaf-achieved-a-flour-dusted-robot-s-fd7d35c7",
+  "phase": "dev",
+  "bundle_sha256": "6b07efff69fd66b402a4d1812b8cbca7a171d42cfcb6d454a8fa79a31ac96de6",
+  "dataset_sha256": null,
+  "harness_version": "harness@41a916d46dcec07cf87ab2d8e22077502939999f59d900e93357ae49bcbe4f4f node v26.13.1",
+  "scorer_version": "scorer@c5f19834681051753cda35775281c69c56bbb6645f87dd723d4fd119f91397e7 program@cdad40172bc7561d79a73199caac3e49543709217e3852c95bdb9aa077b72503",
+  "pricing_rev": "7fa8fb80b1616df3435339e8f4a0f38306edd0a74e4abab8953cb92ae17c6549",
+  "protocol": "agent-fun/program/v1",
+  "files": [
+    {
+      "path": "RULES.txt",
+      "sha256": "5513ce7496cf4685dcaa2df0e966a4c3f7cfa823626dc7dd86cf6d2f3342d6ea",
+      "size": 83494
+    },
+    {
+      "path": "cli/makefun.mjs",
+      "sha256": "26becf91a2afa70b212d87813f0e475f8f62bd3afbf5e57d078c3796494f7026",
+      "size": 19001368
+    },
+    {
+      "path": "cli/site.json",
+      "sha256": "24c5afb0763ff96dd092a88869fee664366b444f1147e57527cc5fc1b54ab124",
+      "size": 35
+    },
+    {
+      "path": "competition.yaml",
+      "sha256": "de2b044064b6e42be4a73574e985db9515659f0928087b57e8a58eb134d588c6",
+      "size": 28692
+    },
+    {
+      "path": "harness/CODE.sha256",
+      "sha256": "243d2d8c4eddbff75560555d5f825e8b411708d939cbcaca3cc6739951f26324",
+      "size": 22630
+    },
+    {
+      "path": "harness/SOURCES.sha256",
+      "sha256": "5b1def9045b56fdd0d3d8a0ae0389a14ce5f90904a4883d58c9b8ce0816b690a",
+      "size": 22630
+    },
+    {
+      "path": "harness/harness-src.tar.gz",
+      "sha256": "688e139bd0e5d01255afe22868a03bcc4c007c89b2c2076633482d83c4f3603d",
+      "size": 3514683
+    },
+    {
+      "path": "harness/harness-src.tar.gz.sha256",
+      "sha256": "3b5ee05fd71935458035e56287bcbe3a23c9b6dab0777edfa4d5ba9523445020",
+      "size": 85
+    }
+  ]
+}
